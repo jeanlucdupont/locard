@@ -14,10 +14,14 @@ class ProgressDisplay:
             phase='operation completed'
         elif kind=='progress':
             phase=event.get('status') if event.get('status') in ('started','waiting','slow','completed','failed','interrupted') else 'active'
-            if event.get('operation')=='Waiting for the AI investigator':
+            if event.get('operation') in ('Understanding the question','Waiting for AI interpretation','Searching retained evidence','Examining original records'):
+                if event['operation'] in ('Understanding the question','Waiting for AI interpretation') and phase=='started':self.request+=1
+                phase=event['operation'].lower()+' '+phase
+            elif event.get('operation')=='Waiting for the AI investigator':
                 if phase=='started':self.request+=1
                 phase='inference '+phase
             else:phase='forensic operation '+phase
+        elif kind=='assistant_answer':phase='answer prepared; waiting for investigator'
         elif kind=='checkpoint':self.counts['checkpoints']=event['count'];phase='automatic checkpoint'
         elif kind=='preliminary_progress':
             phase='preliminary '+event['phase'] if event.get('phase') in ('intake complete','discovery result','discovery started','original hydration','briefing preparation','preliminary partial','preliminary completed','first inference started',*SCHEMAS) else 'preliminary active'

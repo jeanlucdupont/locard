@@ -89,8 +89,8 @@ def generate(request,sdk):
         credential=key('openai')
         location='transport'
         result=sdk.completion(model='openai/'+request['model'],custom_llm_provider='openai',api_key=credential,
-            messages=[restore(m) for m in request['messages']],tools=request['conversation']['tools'],
-            tool_choice=request['conversation'].get('tool_choice','auto'),
+            messages=[restore(m) for m in request['messages']],
+            **(dict(tools=request['conversation']['tools'],tool_choice=request['conversation'].get('tool_choice','auto')) if request['conversation']['tools'] else {}),
             stream=False,max_completion_tokens=request['conversation']['output_tokens'],
             timeout=request['timeout'],num_retries=0,drop_params=False)
         location='extraction'
@@ -146,7 +146,7 @@ class ScriptedProvider:
     provider_name='openai'
     model_name='scripted'
     def __init__(self,steps):self.steps=iter(steps);self.calls=[]
-    def converse(self,messages,tools,*,timeout,output_tokens):
+    def converse(self,messages,tools,*,timeout,output_tokens,tool_choice='auto'):
         self.calls.append(messages)
         step=next(self.steps)
         return validate(step(messages) if callable(step) else step)

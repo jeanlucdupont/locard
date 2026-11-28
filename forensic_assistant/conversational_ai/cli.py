@@ -8,6 +8,7 @@ from forensic_assistant.terminal import safe_span_text
 
 def configure(commands):
     p=commands.add_parser('conversation-chat',help='Converse with an evidence-using AI investigator')
+    p.add_argument('--mode',choices=('assistant','exploratory'),default='exploratory',help='Assistant answers one human-led question at a time; exploratory preserves autonomous tool use')
     p.add_argument('--preliminary',choices=('exploratory','directed'),help='Deterministic preparation before the first AI request; optional, not a rigid tool workflow')
     p.add_argument('--indicator',action='append',default=[],help='Directed intake JSON: artifact, type, value, provenance; repeat up to eight')
     p.add_argument('--local-endpoint',help='Explicit loopback llama.cpp HTTP endpoint; no cloud fallback')
@@ -44,7 +45,9 @@ def _run(args,read=None,write=None,provider=None):
     if provider.provider_name=='local' and not hasattr(provider,'_conversation_local'):
         write('Local conversation requires --local-endpoint and --local-model for an already running tool-capable llama.cpp server. No model is started or downloaded.');return 2
     if provider.provider_name not in ('openai','local'):raise ValueError('Conversational provider unsupported; no automatic fallback.')
-    write('Locard Conversational Investigator')
+    assistant_mode=getattr(args,'mode','exploratory')=='assistant'
+    if assistant_mode and (getattr(args,'preliminary',None) or getattr(args,'indicator',None)):raise ValueError('Assistant intake uses the narrative; preliminary/indicator flags belong to exploratory mode')
+    write('Locard — Interactive forensic assistant' if assistant_mode else 'Locard Conversational Investigator')
     write('Provider: '+safe_span_text(provider.provider_name)+' | Model: '+safe_span_text(provider.model_name))
     sources=args.source or [read('Approved source ID: ').strip()]
     start=args.start or read('Approved start (UTC/offset ISO timestamp): ').strip()
@@ -90,17 +93,27 @@ def _run(args,read=None,write=None,provider=None):
     if getattr(args,'progress_seconds',30)<=0:raise ValueError('Progress interval must be positive')
     write('Checkpoint policy: '+('pause for analyst' if getattr(args,'pause_at_checkpoint',False) else 'automatic continuation')+' every '+str(getattr(args,'checkpoint_seconds',600))+' active seconds.')
     session=Session(scope,provider,approve,emit=emit,progress_interval=getattr(args,'progress_seconds',30),checkpoint_seconds=getattr(args,'checkpoint_seconds',600),pause_at_checkpoint=getattr(args,'pause_at_checkpoint',False))
+    if assistant_mode:
+        from .assistant import Assistant,render
+        assistant=Assistant(session)
     write('Controls: /status, /summary, /exit; Ctrl+C interrupts active work; completed work is retained. Natural language changes priorities.')
     write('Notebook session: '+session.journal.id)
     try:
         while True:
             if question in ('/exit','/cancel'):break
-            if question=='/summary':question='Give an interim assessment distinguishing verified observations, interpretations, hypotheses, unknowns and coverage limitations.'
+            if question=='/summary' and not assistant_mode:question='Give an interim assessment distinguishing verified observations, interpretations, hypotheses, unknowns and coverage limitations.'
             if question=='/status':write(status_text(session.status()))
             elif question:
                 try:
-                    selected_preliminary=preliminary;preliminary=None
-                    session.submit(question,preliminary=selected_preliminary)
+                    if assistant_mode:
+                        if question=='/summary':
+                            structured=dict(contract='assistant-intent-v1',intent='summary',entities=[],evidence_id=None,time_reference='current_authorized_window',clarification='')
+                            answer=assistant.ask(question,structured=structured)
+                        else:answer=assistant.ask(question,selection=int(question) if question.isdigit() else None)
+                        write(render(answer))
+                    else:
+                        selected_preliminary=preliminary;preliminary=None
+                        session.submit(question,preliminary=selected_preliminary)
                 except Paused:pass
             question=read('Analyst> ').strip()
     except (KeyboardInterrupt,EOFError):

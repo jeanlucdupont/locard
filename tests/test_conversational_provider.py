@@ -26,6 +26,16 @@ def configured(monkeypatch):
 def request():
     return dict(provider='openai',model='synthetic',messages=[{'role':'user','content':'PRIVATE_EVIDENCE'}],timeout=3,conversation=dict(tools=catalog(),output_tokens=512))
 
+
+def test_assistant_no_tool_request(configured):
+    class SDK:
+        def completion(self,**kwargs):
+            assert 'tools' not in kwargs and 'tool_choice' not in kwargs
+            assert kwargs['num_retries']==0
+            return response('Unverified explanation')
+    value=request();value['conversation']['tools']=[];value['conversation']['tool_choice']='none'
+    assert provider.generate(value,SDK())['text']=='Unverified explanation'
+
 @pytest.mark.parametrize('kind,expected',[
     ('parameter','unsupported_parameter'),('schema','unsupported_schema'),('timeout','timeout'),
     ('length','output_truncated'),('finish','conversation_finish'),('envelope','conversation_envelope'),('internal','conversation_adapter')])

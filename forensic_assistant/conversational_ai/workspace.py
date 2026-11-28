@@ -141,13 +141,20 @@ class Workspace:
             previous=self.meta(kind)
             if previous is not None and previous!=encoded(d):raise ValueError('WORKSPACE_BINDING_CONFLICT')
             db.execute('INSERT OR IGNORE INTO meta VALUES (?,?)',(kind,encoded(d)))
-        elif kind=='preliminary_briefing':
-            if d.get('contract')!='preliminary-investigation-briefing-v1' or d.get('read_view_id')!=signature(json.loads(self.meta('read_view') or 'null')):raise ValueError('WORKSPACE_BINDING_CONFLICT')
+        elif kind in ('preliminary_briefing','assistant_evidence'):
+            expected='assistant-evidence-v1' if kind=='assistant_evidence' else 'preliminary-investigation-briefing-v1'
+            if d.get('contract')!=expected or d.get('read_view_id')!=signature(json.loads(self.meta('read_view') or 'null')):raise ValueError('WORKSPACE_BINDING_CONFLICT')
             authorization=json.loads(self.meta('authorization') or '{}')
-            if d.get('intake',{}).get('scope')!={k:authorization[k] for k in ('source_ids','start','end','families','temporal_policy')}:raise ValueError('WORKSPACE_BINDING_CONFLICT')
+            scope=d.get('scope') if kind=='assistant_evidence' else d.get('intake',{}).get('scope')
+            if scope!={k:authorization[k] for k in ('source_ids','start','end','families','temporal_policy')}:raise ValueError('WORKSPACE_BINDING_CONFLICT')
             hashes=[signature(page) for page in d['original_pages']]
             if any(not db.execute('SELECT 1 FROM actions WHERE result_digest=?',(h,)).fetchone() for h in hashes):raise ValueError('UNKNOWN_BRIEFING_RESULT')
             db.execute('INSERT OR IGNORE INTO meta VALUES (?,?)',('briefing:'+signature(d),encoded(hashes)))
+        elif kind=='assistant_context':
+            if d.get('contract')!='assistant-context-v1':raise ValueError('Invalid assistant context')
+            db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',('assistant_context',encoded(d)))
+        elif kind=='assistant_answer' and d.get('service')!='summary':
+            db.execute('INSERT INTO meta VALUES (?,?)',('assistant_answer:'+str(seq).zfill(12),encoded(d)))
         elif kind=='artifact_availability':
             db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',('artifact_availability',encoded(d)))
         elif kind=='operation_progress':
@@ -284,10 +291,13 @@ class Workspace:
     def prepared_briefing(self,content):
         """Recognize exact journal-prepared content, not analyst prefix imitation."""
         from .preliminary import PREFIX
-        if type(content) is not str or not content.startswith(PREFIX):return None
+        from .assistant_io import PREFIX as ASSISTANT_PREFIX
+        if type(content) is not str:return None
+        prefix=next((p for p in (PREFIX,ASSISTANT_PREFIX) if content.startswith(p)),None)
+        if prefix is None:return None
         try:
-            brief=json.loads(content[len(PREFIX):])
-            if type(brief) is not dict or brief.get('contract')!='preliminary-investigation-briefing-v1':return None
+            brief=json.loads(content[len(prefix):])
+            if type(brief) is not dict or brief.get('contract') not in ('preliminary-investigation-briefing-v1','assistant-evidence-v1'):return None
             return brief if self.meta('briefing:'+signature(brief)) is not None else None
         except (ValueError,TypeError,RecursionError):return None
 

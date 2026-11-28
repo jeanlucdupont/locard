@@ -73,6 +73,7 @@ class ContextMeter:
                 probe=[{'role':'system','content':'LOCARD_SYSTEM_SENTINEL'}, {'role':'user','content':'LOCARD_USER_SENTINEL'},
                     {'role':'assistant','content':None,'tool_calls':[{'id':'synthetic-1','type':'function','function':{'name':'memory','arguments':'{"kind":"state"}'}}]},
                     {'role':'tool','tool_call_id':'synthetic-1','content':'LOCARD_RESULT_SENTINEL'}]
+                if not tools:probe=probe[:2]+[{'role':'assistant','content':'LOCARD_RESULT_SENTINEL'}]
                 probe_body=body_for(self.config,probe,tools,output,choice)
                 rendered=call('/apply-template',probe_body)
                 prompt=rendered.get('prompt') if type(rendered) is dict else None
@@ -89,7 +90,7 @@ class ContextMeter:
             if type(tokens) is not list or not tokens or len(tokens)>131072 or any(type(t) is not int or not 0<=t<=2147483647 for t in tokens):raise ValueError('invalid tokens')
             result['input_tokens']=len(tokens);result['server_identity']=server;result['tokenizer_supported']=True
             # Tool-bearing histories must independently demonstrate usage parity.
-            family='tools' if any(m.get('role')=='tool' for m in messages) else 'initial'
+            family='no_tools' if not tools else 'tools' if any(m.get('role')=='tool' for m in messages) else 'initial'
             result['family']=family
             if family in self.parity:
                 result.update(method='template_tokenizer',template_margin=MARGIN,parity='verified_in_session')

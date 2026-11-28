@@ -90,8 +90,8 @@ def encoded(value):return json.dumps(value,ensure_ascii=True,allow_nan=False,sep
 
 
 def body_for(config,messages,tools,output_tokens,tool_choice='auto'):
-    return dict(model=config['model'],messages=[restore(m) for m in messages],tools=generation_catalog(tools),
-        tool_choice=tool_choice,parallel_tool_calls=config['parallel_tools'],
+    return dict(model=config['model'],messages=[restore(m) for m in messages],
+        **(dict(tools=generation_catalog(tools),tool_choice=tool_choice,parallel_tool_calls=config['parallel_tools']) if tools else {}),
         max_tokens=output_tokens,temperature=config['temperature'],stream=False,
         chat_template_kwargs={'enable_thinking':False})
 
