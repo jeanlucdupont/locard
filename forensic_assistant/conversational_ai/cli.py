@@ -8,6 +8,8 @@ from forensic_assistant.terminal import safe_span_text
 
 def configure(commands):
     p=commands.add_parser('conversation-chat',help='Converse with an evidence-using AI investigator')
+    p.add_argument('--preliminary',choices=('exploratory','directed'),help='Deterministic preparation before the first AI request; optional, not a rigid tool workflow')
+    p.add_argument('--indicator',action='append',default=[],help='Directed intake JSON: artifact, type, value, provenance; repeat up to eight')
     p.add_argument('--local-endpoint',help='Explicit loopback llama.cpp HTTP endpoint; no cloud fallback')
     p.add_argument('--local-model',help='Exact server model identifier/alias')
     p.add_argument('--local-context',type=int,default=32768,help='Server context tokens; must match server allocation')
@@ -54,13 +56,21 @@ def _run(args,read=None,write=None,provider=None):
                          provider_seconds=args.provider_seconds,tool_seconds=args.tool_seconds,request_bytes=args.request_bytes,
                          result_bytes=args.result_bytes,output_tokens=args.output_tokens),
                     local=provider.conversation_binding() if provider.provider_name=='local' else None)
+    preliminary=None
+    if getattr(args,'indicator',None) and not getattr(args,'preliminary',None):raise ValueError('Indicators require explicit preliminary mode')
+    if getattr(args,'preliminary',None):
+        from .preliminary import intake
+        preliminary=dict(mode=args.preliminary,indicators=[json.loads(v) for v in getattr(args,'indicator',[])])
+        intake(question,preliminary,scope)
     def approve(value):
         write(authorization_text(value))
+        if preliminary:write('Deterministic preliminary mode: '+preliminary['mode']+'. Preparation uses the same operation/time budgets and read view before AI inference.')
         write('Read-only tools: '+', '.join(t['function']['name'] for t in catalog())+'.')
         write('Sensitive local notebook: '+safe_span_text(value['case']+'.conversations'))
         return read(('Approve this investigation and loopback model disclosure? [y/N] ' if value.get('local') else 'Approve this investigation and external disclosure? [y/N] ')).strip().lower() in ('y','yes')
     def emit(event):
-        if event['kind']=='interpretation':write('AI interpretation — unverified\n'+safe_span_text(event['text']))
+        if event['kind']=='preliminary_progress':write('Preliminary investigation: '+safe_span_text(event['phase'])+''.join(' '+k+'='+str(event[k]) for k in ('candidates','evaluated','original_records','fields') if type(event.get(k)) is int))
+        elif event['kind']=='interpretation':write('AI interpretation — unverified\n'+safe_span_text(event['text']))
         elif event['kind']=='activity':write(safe_span_text(event['text']))
         elif event['kind']=='progress':
             state=event['status'];elapsed=event['elapsed_seconds'];operation=safe_span_text(event['operation'])
@@ -88,7 +98,9 @@ def _run(args,read=None,write=None,provider=None):
             if question=='/summary':question='Give an interim assessment distinguishing verified observations, interpretations, hypotheses, unknowns and coverage limitations.'
             if question=='/status':write(status_text(session.status()))
             elif question:
-                try:session.submit(question)
+                try:
+                    selected_preliminary=preliminary;preliminary=None
+                    session.submit(question,preliminary=selected_preliminary)
                 except Paused:pass
             question=read('Analyst> ').strip()
     except (KeyboardInterrupt,EOFError):

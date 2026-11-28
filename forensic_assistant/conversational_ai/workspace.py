@@ -141,6 +141,13 @@ class Workspace:
             previous=self.meta(kind)
             if previous is not None and previous!=encoded(d):raise ValueError('WORKSPACE_BINDING_CONFLICT')
             db.execute('INSERT OR IGNORE INTO meta VALUES (?,?)',(kind,encoded(d)))
+        elif kind=='preliminary_briefing':
+            if d.get('contract')!='preliminary-investigation-briefing-v1' or d.get('read_view_id')!=signature(json.loads(self.meta('read_view') or 'null')):raise ValueError('WORKSPACE_BINDING_CONFLICT')
+            authorization=json.loads(self.meta('authorization') or '{}')
+            if d.get('intake',{}).get('scope')!={k:authorization[k] for k in ('source_ids','start','end','families','temporal_policy')}:raise ValueError('WORKSPACE_BINDING_CONFLICT')
+            hashes=[signature(page) for page in d['original_pages']]
+            if any(not db.execute('SELECT 1 FROM actions WHERE result_digest=?',(h,)).fetchone() for h in hashes):raise ValueError('UNKNOWN_BRIEFING_RESULT')
+            db.execute('INSERT OR IGNORE INTO meta VALUES (?,?)',('briefing:'+signature(d),encoded(hashes)))
         elif kind=='artifact_availability':
             db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',('artifact_availability',encoded(d)))
         elif kind=='operation_progress':
@@ -199,7 +206,11 @@ class Workspace:
             db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',('latest_repeat',encoded(d)))
         elif kind=='provider_attempt':
             # Journaled dispatch means possible exposure, not provider acknowledgement.
-            for m in d.get('messages',[]):
+            messages=list(d.get('messages',[]))
+            for m in list(messages):
+                brief=self.prepared_briefing(m.get('content')) if m.get('role')=='user' else None
+                if brief is not None:messages.extend(dict(role='tool',content=encoded(page)) for page in brief['original_pages'])
+            for m in messages:
                 if m.get('role')!='tool':continue
                 try:value=json.loads(m.get('content',''))
                 except (ValueError,TypeError):continue
@@ -270,6 +281,16 @@ class Workspace:
         if not rows and result['next_offset']==offset:raise ValueError('MEMORY_ITEM_CAPACITY')
         return result
 
+    def prepared_briefing(self,content):
+        """Recognize exact journal-prepared content, not analyst prefix imitation."""
+        from .preliminary import PREFIX
+        if type(content) is not str or not content.startswith(PREFIX):return None
+        try:
+            brief=json.loads(content[len(PREFIX):])
+            if type(brief) is not dict or brief.get('contract')!='preliminary-investigation-briefing-v1':return None
+            return brief if self.meta('briefing:'+signature(brief)) is not None else None
+        except (ValueError,TypeError,RecursionError):return None
+
     def engagement(self):
         """Counts of journaled exposure stages, never claims of model comprehension."""
         db=self.db
@@ -281,7 +302,7 @@ class Workspace:
             original_records=scalar('SELECT count(DISTINCT eid) FROM fields WHERE '+originals),
             original_fields=scalar('SELECT count(*) FROM (SELECT DISTINCT eid,pointer FROM fields WHERE '+originals+')'),
             fields_possibly_disclosed=scalar('SELECT count(*) FROM (SELECT DISTINCT x.eid,x.pointer FROM field_exposures x JOIN fields f ON f.eid=x.eid AND f.pointer=x.pointer AND f.event=x.origin WHERE f.preview=0 AND f.truncated=0 AND f.redacted=0)'),
-            inspection_operations=scalar("SELECT count(*) FROM actions WHERE tool='show_evidence' AND status IN ('completed','partial')"),
+            inspection_operations=scalar("SELECT count(*) FROM actions WHERE tool IN ('show_evidence','preliminary_original') AND status IN ('completed','partial')"),
             verifications=scalar('SELECT count(*) FROM verifications'),
             unavailable_operations=int(self.meta('unavailable_operations') or '0'))
         ids=[r[0] for r in db.execute('SELECT eid FROM evidence e WHERE NOT EXISTS (SELECT 1 FROM fields f WHERE f.eid=e.eid AND f.preview=0 AND f.truncated=0 AND f.redacted=0) ORDER BY eid LIMIT 3')]

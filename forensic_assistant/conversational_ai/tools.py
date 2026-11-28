@@ -85,10 +85,13 @@ class Tools:
         return record
 
     @measured('field_extraction')
-    def page(self,record,offset=0,limit=20):
+    def page(self,record,offset=0,limit=20,*,selected=None):
         from forensic_assistant.ai.backend import redact
         values=[];more=False;examined=0;field_cap=False
         for i,(pointer,value) in enumerate(leaves(record)):
+            if selected is not None and i not in selected:
+                if i>=10000:field_cap=True;break
+                continue
             if i<offset:continue
             if i>=10000:field_cap=True;more=False;break
             if len(values)>=limit:more=True;break
@@ -108,6 +111,51 @@ class Tools:
             limitations=['Bounded original-field page; additional timestamps are contextual, not necessarily in the search window.',
                         'Source metadata may be analyst supplied; it is not independently verified.',
                         'Field equality and temporal proximity do not establish causality or execution.'])
+
+    def preliminary_original(self,args):
+        """Private application hydration, not an additional model tool."""
+        from .preliminary import semantic_category
+        from forensic_assistant.ai.backend import redact
+        arguments('show_evidence',args);check(self.scope,self.scope['case'])
+        record=self.original(args['evidence_id']);groups={};scanned=0;entries={};event_identity=[]
+        for i,(pointer,value) in enumerate(leaves(record)):
+            if i>=10000:break
+            if i%128==0:self.cancel_check()
+            scanned=i+1
+            if record['source_type']=='evtx' and pointer in ('/event_id','/provider','/channel'):
+                if value is not None:event_identity.append(i)
+                continue
+            if pointer.startswith('/original_event_data/'):
+                entries.setdefault(pointer.rsplit('/',1)[0],[]).append((i,pointer,value));continue
+            category=semantic_category(pointer)
+            if category and value is not None and value!='':groups.setdefault(category,[]).append((i,))
+        if event_identity:groups.setdefault('recorded_identity',[]).append(tuple(event_identity))
+        for entry in entries.values():
+            names=[v for _,p,v in entry if p.endswith('/name')]
+            if len(entry)!=3 or not names:continue
+            category=semantic_category('/'+names[0]) or 'event_data'
+            groups.setdefault(category,[]).append(tuple(i for i,_,_ in entry))
+        order=('command','process','timestamp','recorded_identity','artifact_detail','event_data')
+        indices=[]
+        for column in range(max((len(v) for v in groups.values()),default=0)):
+            for category in order:
+                group=groups.get(category,[])
+                if column<len(group) and len(indices)+len(group[column])<=args.get('limit',12):indices.extend(group[column])
+            if len(indices)>=args.get('limit',12):break
+        result=self.page(record,limit=40,selected=set(indices))
+        result.update(next_offset=None,selection='semantic-original-fields-v1',original_pages_available=True,
+            fields_considered=scanned,fields_omitted=max(0,scanned-len(indices)),
+            provenance={k:redact(record[k]) if isinstance(record.get(k),str) else record.get(k) for k in ('file_sha256','source_file','record_offset')},
+            categories_present=sorted({semantic_category(f['field']) or 'recorded_identity' for f in result['fields']}))
+        while len(json.dumps(result,ensure_ascii=True).encode())>self.scope['limits']['result_bytes']-1024 and result['fields']:
+            removed=result['fields'][-1]['field']
+            drop=[f for f in result['fields'] if f['field']==removed or (record['source_type']=='evtx' and removed in ('/event_id','/provider','/channel') and f['field'] in ('/event_id','/provider','/channel')) or (removed.startswith('/original_event_data/') and f['field'].rsplit('/',1)[0]==removed.rsplit('/',1)[0])]
+            for field in drop:
+                result['fields'].remove(field);result['fields_omitted']+=1
+        for field in result['fields']:field['basis']='deterministic derived field' if field['field'].startswith('/detail/userassist/') else 'retained record field'
+        result['categories_present']=sorted({semantic_category(f['field']) or 'recorded_identity' for f in result['fields']})
+        result['limitations'].append('Selection is bounded and noncontiguous; use show_evidence offset=0 for ordinary complete pagination. Categories are presentation labels, not forensic conclusions.')
+        return result
 
     @measured('operation_total')
     def execute(self,name,args):

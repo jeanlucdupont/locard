@@ -79,7 +79,7 @@ def serve():
                                 sys.stdout.buffer.write(raw_progress);sys.stdout.buffer.flush()
                             adapter.cancel_check=check_processing;adapter.progress=progress_processing
                             stage='query'
-                            value=adapter.execute(request['operation'],request['arguments'])
+                            value=adapter.preliminary_original(request['arguments']) if request['operation']=='preliminary_original' else adapter.execute(request['operation'],request['arguments'])
                         if interrupted():raise sqlite3.OperationalError('interrupted')
                         stage='integrity';view.check_identity()
                         result=dict(result=value,evidence_state=view.state)

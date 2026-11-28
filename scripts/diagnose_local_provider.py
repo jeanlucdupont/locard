@@ -193,7 +193,7 @@ def successful(result):
         (not result.get('observations') or all(result['observations'].get(k,False) for k in ('original_inspection','verification','memory_retrieval','final_response'))))
 
 
-def synthetic_investigation(directory,client,timeout=180,output_tokens=2048,request_budget=12,live_progress=False):
+def synthetic_investigation(directory,client,timeout=180,output_tokens=2048,request_budget=12,live_progress=False,preliminary=False):
     """Real model, disposable evidence only. Explicit diagnostic request budget."""
     import hashlib
     from scripts.diagnose_investigative_memory import synthetic_case
@@ -211,7 +211,7 @@ def synthetic_investigation(directory,client,timeout=180,output_tokens=2048,requ
         raise
     reason='COMPLETED';answer={};failure={};engagement={}
     try:
-        answer=session.submit('Investigate this synthetic recorded activity without assuming compromise. Inspect originals and independently verify important fields. Use investigative memory to review search coverage and verification history. Distinguish observations, hypotheses and incomplete coverage in your final assessment.',intent='broad')
+        answer=session.submit('Investigate this synthetic recorded activity without assuming compromise. Inspect originals and independently verify important fields. Use investigative memory to review search coverage and verification history. Distinguish observations, hypotheses and incomplete coverage in your final assessment.',intent='broad',preliminary={'mode':'exploratory'} if preliminary else None)
     except Paused as exc:
         reason=str(exc);cause=exc.__cause__
         failure=dict(category=getattr(cause,'category',None),stage=getattr(cause,'stage',None),diagnostic=getattr(cause,'metadata',{}))
@@ -224,6 +224,15 @@ def synthetic_investigation(directory,client,timeout=180,output_tokens=2048,requ
     rebuilt=reconstruct(session.journal.path,Path(directory)/'reconstructed')
     from forensic_assistant.conversational_ai.operation_diagnostics import operation_trace
     trace=operation_trace(session.journal.path)
+    from forensic_assistant.conversational_ai.workspace import events
+    preparation=[dict(kind=e['kind'],data=e['data']) for e in events(session.journal.path) if e['kind'].startswith('preliminary_')]
+    first_request=next((e['data'] for e in events(session.journal.path) if e['kind']=='provider_attempt'),None)
+    from forensic_assistant.conversational_ai.preliminary import PREFIX
+    first_brief=next((json.loads(m['content'][len(PREFIX):]) for m in (first_request or {}).get('messages',[]) if m.get('content','').startswith(PREFIX)),None)
+    first_brief_diagnostic=dict(present=first_brief is not None,categories=sorted({c for page in (first_brief or {}).get('original_pages',[]) for c in page.get('categories_present',[]) if c}),synthetic_executable_in_first_request='reviewer.exe' in json.dumps(first_request or {}))
+    first_response=next((e['data'] for e in events(session.journal.path) if e['kind']=='provider_response'),{})
+    first_brief_diagnostic['provider_reported_input_tokens']=first_response.get('usage',{}).get('prompt_tokens')
+    if preliminary:(Path(directory)/'initial-briefing.json').write_text(json.dumps(preparation,ensure_ascii=True,indent=2),encoding='utf-8')
     if reason=='REPEATED_TOOL_FAILURE':
         failure=dict(category='repeated_tool_failure',stage='tool_operations',diagnostic=trace['repeated_failure'])
     return dict(provider='Configured local provider on synthetic evidence',diagnostic_request_ceiling=request_budget,
@@ -232,7 +241,7 @@ def synthetic_investigation(directory,client,timeout=180,output_tokens=2048,requ
             inference_seconds=session.inference_seconds,measurement_seconds=session.used['measurement_seconds'],progress_assessment_seconds=session.used['progress_assessment_seconds'],
             other_active_seconds=max(0,session.used['active_seconds']-session.inference_seconds-session.worker_seconds-session.used['measurement_seconds']-session.persistence_seconds)),
         timing_limitation='Operation durations include validation and bookkeeping; inference includes transport, not pure generation. No generation throughput inferred.',
-        engagement=engagement,outcome=reason,normal_termination=reason=='COMPLETED',provider_final_response=session.completion_assessment is not None,completion_assessment=session.completion_assessment,failure=failure,capacity=session.last_capacity,endpoint=client.conversation_binding()['endpoint'],model=client.model_name,usage=session.used,workspace=rebuilt,interpretation=answer.get('interpretation'),
+        first_briefing=first_brief_diagnostic,model_selected_operations=session.used['operations']-session.used['preliminary_operations'],preliminary=preparation,engagement=engagement,outcome=reason,normal_termination=reason=='COMPLETED',provider_final_response=session.completion_assessment is not None,completion_assessment=session.completion_assessment,failure=failure,capacity=session.last_capacity,endpoint=client.conversation_binding()['endpoint'],model=client.model_name,usage=session.used,workspace=rebuilt,interpretation=answer.get('interpretation'),
         checks=dict(case_unchanged=hashlib.sha256(path.read_bytes()).hexdigest()==before,worker_closed=session.worker.process.poll() is not None),
         observations=dict(original_inspection=session.used['original_rehydrations']>0,verification=rebuilt['counts']['verifications']>0,
             memory_retrieval=session.used['memory_operations']>0,context_consolidation=session.used['context_consolidations']>0,
@@ -268,7 +277,9 @@ def main():
     p.add_argument('--output-dir',help='Fresh private retained synthetic output directory; never overwritten')
     p.add_argument('--diagnostic-requests',type=int,default=12,help='Synthetic investigation request budget only (default 12)')
     p.add_argument('--progress',action='store_true',help='Synthetic diagnostic liveness and counters on stderr; stdout remains JSON')
+    p.add_argument('--preliminary',action='store_true',help='Run deterministic scoped discovery and substantive hydration before first inference')
     args=p.parse_args()
+    if args.preliminary and not args.synthetic_investigation:p.error('--preliminary requires --synthetic-investigation')
     if args.progress and (not args.synthetic_investigation or args.mock):p.error('--progress requires --synthetic-investigation')
     if args.diagnostic_requests<1:p.error('Diagnostic request budget must be positive')
     if args.output_dir and (not args.synthetic_investigation or args.mock or args.tokenization or args.full_catalog):p.error('--output-dir requires --synthetic-investigation')
@@ -282,7 +293,7 @@ def main():
             if args.tokenization:result=tokenization_probe(client,args.timeout,args.output_tokens)
             elif args.full_catalog:result=full_catalog(client,args.timeout,args.output_tokens)
             elif args.synthetic_investigation:
-                run=lambda tmp:synthetic_investigation(tmp,client,args.timeout,args.output_tokens,args.diagnostic_requests,args.progress)
+                run=lambda tmp:synthetic_investigation(tmp,client,args.timeout,args.output_tokens,args.diagnostic_requests,args.progress,args.preliminary)
                 if args.output_dir:result=retained(args.output_dir,run)
                 else:
                     with tempfile.TemporaryDirectory(prefix='locard-local-synthetic-') as tmp:result=run(tmp)

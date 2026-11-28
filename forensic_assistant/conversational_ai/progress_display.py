@@ -19,6 +19,9 @@ class ProgressDisplay:
                 phase='inference '+phase
             else:phase='forensic operation '+phase
         elif kind=='checkpoint':self.counts['checkpoints']=event['count'];phase='automatic checkpoint'
+        elif kind=='preliminary_progress':
+            phase='preliminary '+event['phase'] if event.get('phase') in ('intake complete','discovery result','discovery started','original hydration','briefing preparation','preliminary partial','preliminary completed','first inference started',*SCHEMAS) else 'preliminary active'
+            phase+=''.join(' '+k+'='+str(event[k]) for k in ('candidates','evaluated','original_records','fields') if type(event.get(k)) is int)
         elif kind=='paused':phase='paused'
         elif kind=='completion_assessment':phase='final response assessed; coverage is not proven complete'
         else:return

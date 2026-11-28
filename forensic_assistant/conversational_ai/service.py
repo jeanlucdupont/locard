@@ -19,7 +19,7 @@ def encoded(value):return json.dumps(value,ensure_ascii=True,separators=(',',':'
 
 from .supervision import ChatWorker
 from .activity import Activity, description
-from .workspace import Workspace
+from .workspace import Workspace, signature as briefing_signature
 from forensic_assistant.investigation_ai.transcript import digest
 
 
@@ -36,7 +36,7 @@ class Session:
         self.progress_interval=progress_interval
         self.turns=[];self.notes=[];self.observations=[];self.known=set();self.disclosed=set();self.tool_payloads={};self.paused=None;self.compacted=0
         self.used=dict(requests=0,operations=0,disclosure_bytes=0,tokens=0,unknown_usage=0,input_tokens=0,output_tokens=0,unknown_input_usage=0,unknown_output_usage=0,uncertain_requests=0,note_operations=0,successful_forensic_operations=0,successful_operations=0,failed_operations=0,request_bytes=0,evidence_bytes=0,active_seconds=0.0,behavioral_populations_constructed=0,behavioral_populations_reused=0,memory_operations=0,automatic_checkpoints=0,context_consolidations=0,workspace_context_bytes=0,memory_result_bytes=0,workspace_items_projected=0,original_rehydrations=0,analyst_required_pauses=0)
-        self.used.update(nonproductive_repetitions=0,completion_challenges=0,progress_assessment_seconds=0.0,auxiliary_requests=0,auxiliary_bytes=0,measurement_seconds=0.0,context_consolidation_attempts=0)
+        self.used.update(preliminary_operations=0,preliminary_successful=0,preliminary_failed=0,preliminary_hydrations=0,preliminary_seconds=0.0,nonproductive_repetitions=0,completion_challenges=0,progress_assessment_seconds=0.0,auxiliary_requests=0,auxiliary_bytes=0,measurement_seconds=0.0,context_consolidation_attempts=0)
         self.completion_assessment=None
         self.persistence_seconds=0.0;self.worker_seconds=0.0;self.inference_seconds=0.0
         self.started=None;self.created=time.monotonic()
@@ -143,7 +143,7 @@ class Session:
             system['content']+='\nSmall local context: prefer small result pages (for example show_evidence limit=3), follow next_offset, and use memory to recover prior references. Large results can exceed context; previews and truncated fields never grant original-value verification authority.'
         # Omit whole historical exchange blocks, never orphan native tool IDs.
         self.workspace.bound(scope,self.view)
-        context=self.workspace.context()
+        context=self.workspace.context() if not getattr(self,'_preliminary_pending',False) else dict(state=self.workspace.query(),briefing='Current preparation supplies availability, coverage and original fields; full actions and additional references remain in memory.')
         context['current_objective']=getattr(self,'_objective_text',next((b[0]['content'] for b in reversed(self.turns) if b and b[0].get('role')=='user'),''))
         context['instructions']='Memory is journal-derived history, not original values. Use memory pages to recover omitted records; show_evidence rehydrates originals. Notes are unverified. Missing context does not mean evidence was not inspected.'
         # Bound automatic context, not durable memory. Explicit retrieval remains available.
@@ -255,26 +255,39 @@ class Session:
         self.emit(dict(kind='checkpoint',count=self.used['automatic_checkpoints']))
         self.emit(dict(kind='activity',text='Investigation checkpoint saved; continuing within approval. Ctrl+C interrupts.'))
 
-    def submit(self,text,*,intent="unspecified"):
+    def submit(self,text,*,intent="unspecified",preliminary=None):
         if intent not in ("unspecified","narrow","broad","inventory"):raise ValueError("Unknown investigative intent")
         if self.closed:raise ValueError('Session closed; start a newly authorized session')
         if self.suspended:
             self.pause('READ_VIEW_UNAVAILABLE');raise Paused('READ_VIEW_UNAVAILABLE')
         if not isinstance(text,str) or not text.strip() or len(text.encode())>8192:raise ValueError('Analyst message must be 1..8192 bytes')
+        from .preliminary import intake,prepare,publish,reduce_briefing
+        intake_value=intake(text,preliminary,self.scope) if preliminary is not None else None
+        if intake_value:intent='broad' if intake_value['mode']=='exploratory' else 'narrow'
         self.started=time.monotonic();failures=0;answers=[];repeats={};self.paused=None
         turn_start=self.started;warned=False
         challenge_used=False;repeat_run=0;repeat_key=None;strike_request=None;progress_feedback={};delivered=set();sent_progress=set();turn_repeats=0
-        self.completion_assessment=None
+        self.completion_assessment=None;provider_inflight=False;self._preliminary_pending=False
         try:
             message=dict(role='user',content=redact(text));self.event('analyst_message',message)
             self.turns.append([message]);self._objective_text=message['content']
             progress=Progress(self.workspace,self.scope,self.view,self.journal.count)
+            brief=prepare(self,intake_value) if intake_value else None
+            if brief:self.turns.append([publish(self,brief)])
+            initial_briefing=brief is not None;self._preliminary_pending=initial_briefing
             while True:
                 self.admit('requests')
                 self.checkpoint()
                 if time.monotonic()-turn_start>=300 and not warned:
                     self.emit(dict(kind='activity',text='Investigation is still active; Ctrl+C interrupts. Periodic checkpoints preserve work within the approved continuation policy.'));warned=True
-                messages,omitted=self.messages()
+                while True:
+                    try:
+                        messages,omitted=self.messages();break
+                    except Paused as exc:
+                        if str(exc)!='CONTEXT_CAPACITY' or not initial_briefing or len(brief['original_pages'])<=1:raise
+                        reduce_briefing(brief)
+                        self.turns[-1]=[publish(self,brief)]
+                if initial_briefing and not any(m.get('content')==self.turns[-1][0]['content'] for m in messages):raise Paused('CONTEXT_CAPACITY')
                 wire_messages=[restore(m) for m in messages]
                 size=len(encoded(wire_messages).encode())
                 limits=self.scope['limits']
@@ -293,7 +306,15 @@ class Session:
                     if m.get('role')=='tool' and (m.get('tool_call_id'),m.get('content')) in self.tool_payloads:
                         evidence_size,ids,payload_kind=self.tool_payloads[(m['tool_call_id'],m['content'])]
                         self.used['memory_result_bytes' if payload_kind=='memory' else 'evidence_bytes']+=evidence_size;self.disclosed.update(ids)
+                for m in messages:
+                    candidate=self.workspace.prepared_briefing(m.get('content')) if m.get('role')=='user' else None
+                    if candidate is not None:
+                        self.used['evidence_bytes']+=len(m['content'].encode())
+                        self.disclosed.update(p['evidence_id'] for p in candidate['original_pages'])
                 self.event('provider_attempt',dict(messages=messages,history_blocks_omitted=omitted,usage=self.usage()))
+                if initial_briefing:
+                    self.event('preliminary_first_dispatch',dict(time_until_first_inference_seconds=time.monotonic()-turn_start,briefing_digest=briefing_signature(brief),bytes=len(self.turns[-1][0]['content'].encode()),input_tokens=self.last_capacity.get('input_tokens') if self.last_capacity else None,token_basis=self.last_capacity.get('method') if self.last_capacity else 'provider usage pending'))
+                    self.emit(dict(kind='preliminary_progress',phase='first inference started'));initial_briefing=False;self._preliminary_pending=False
                 for sent in messages:
                     text_sent=sent.get('content')
                     if type(text_sent) is str and text_sent in progress_feedback:
@@ -304,6 +325,7 @@ class Session:
                 provider_started=time.monotonic()
                 try:
                     with Activity(self.emit,'Waiting for the AI investigator',interval=self.progress_interval):
+                        provider_inflight=True
                         response=validate(self.provider.converse(messages,self.catalog(),timeout=min(self.remaining(),self.scope['limits']['provider_seconds']),output_tokens=output_tokens))
                 finally:
                     request_elapsed=time.monotonic()-provider_started
@@ -323,7 +345,7 @@ class Session:
                     self.event('local_inference_metrics',dict(elapsed_seconds=elapsed,request_bytes=request_size,usage=response['usage'],context_tokens=self.scope['local']['context_tokens'],tokens_basis='provider-reported; unavailable fields remain unknown'))
                     tokens=response['usage'].get('completion_tokens')
                     self.emit(dict(kind='activity',text=f'Local inference: {elapsed:.1f}s; {request_size} request bytes; output tokens '+('unavailable' if tokens is None else str(tokens))+'.'))
-                self.account_usage(response['usage'])
+                self.account_usage(response['usage']);provider_inflight=False
                 assistant=assistant_message(response)
                 if response['text']:
                     answers.append(assistant['content']);self.emit(dict(kind='interpretation',text=assistant['content']))
@@ -365,6 +387,7 @@ class Session:
                         prior=self.workspace.previous_action(call['name'],call['arguments'])
                         if prior:self.event('operation_repeat',dict(previous=prior,tool=call['name'],limitation='Exact prior arguments; repeat is allowed. Use memory actions to inspect coverage.'))
                         if call['name'] in ('show_evidence','around','verify_observation') and call['arguments']['evidence_id'] not in self.known:raise ValueError('Unknown evidence reference')
+                        if call['name']=='verify_observation' and not self.workspace.db.execute('SELECT 1 FROM field_exposures x JOIN fields f ON f.eid=x.eid AND f.pointer=x.pointer AND f.event=x.origin WHERE x.eid=? AND x.pointer=? AND f.preview=0 AND f.truncated=0 AND f.redacted=0 LIMIT 1',(call['arguments']['evidence_id'],call['arguments']['field'])).fetchone():raise ValueError('Observation not supported by disclosed original field')
                         operation_id='A'+str(self.journal.count)
                         self.event('tool_attempt',dict(call,operation_id=operation_id))
 
@@ -495,8 +518,8 @@ class Session:
         except Paused as exc:
             self.pause(str(exc));raise
         except KeyboardInterrupt:
-            self.used['uncertain_requests']+=1;self.account_usage({})
-            self.pause('ANALYST_CANCELLED',provider_outcome='unknown; no automatic retry')
+            if provider_inflight:self.used['uncertain_requests']+=1;self.account_usage({})
+            self.pause('ANALYST_CANCELLED',provider_outcome='unknown; no automatic retry' if provider_inflight else 'no provider request in flight')
             raise Paused('ANALYST_CANCELLED') from None
         except BaseException as exc:
             from forensic_assistant.ai.provider_diagnostics import ProviderFailure
