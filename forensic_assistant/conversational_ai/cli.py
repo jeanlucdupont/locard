@@ -111,7 +111,7 @@ def _run(args,read=None,write=None,provider=None):
         assistant=Assistant(session);last_answer=None
     write('Controls: /status, /summary, /exit; Ctrl+C interrupts active work; completed work is retained. Natural language changes priorities.')
     write('Notebook session: '+session.journal.id)
-    if assistant_mode:write('Controls: /select E#, /original [next] (full fields), /details (last result), /actions, /summary [next], /status, /exit.')
+    if assistant_mode:write('Controls: /more, /select E#, /original [next] (full fields), /details (last result), /actions, /summary [next], /status, /exit.')
     try:
         while True:
             if question in ('/exit','/cancel'):break
@@ -124,8 +124,8 @@ def _run(args,read=None,write=None,provider=None):
                             write(render(last_answer,technical=question=='/details',all_actions=question=='/actions') if last_answer else 'No answer is available yet.')
                             question=read('Analyst> ').strip();continue
                         if question.startswith('/select '):answer=assistant.ask(question,reference=question[8:].strip())
-                        elif question in ('/summary','/summary next','/original','/original next'):
-                            structured=dict(contract='assistant-intent-v1',intent='inspect_original' if question.startswith('/original') else 'summary',entities=[],evidence_id=None,time_reference='current_authorized_window',clarification='')
+                        elif question in ('/summary','/summary next','/original','/original next','/more'):
+                            structured=dict(contract='assistant-intent-v1',intent='matching_records' if question=='/more' else 'inspect_original' if question.startswith('/original') else 'summary',entities=[],evidence_id=None,time_reference='current_authorized_window',clarification='')
                             answer=assistant.ask(question,structured=structured)
                         else:answer=assistant.ask(question,selection=int(question) if question.isdigit() else None)
                         import time

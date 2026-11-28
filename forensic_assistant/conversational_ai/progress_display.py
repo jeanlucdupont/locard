@@ -21,9 +21,15 @@ class ProgressDisplay:
                 if phase=='started':self.request+=1
                 phase='inference '+phase
             else:phase='forensic operation '+phase
+        elif kind=='assistant_accounting':
+            self.counts.update(preliminary=event['preliminary'],subsequent=event['subsequent'],successful=event['preliminary']+event['subsequent'],records=event['records'])
+            phase='assistant accounting'
         elif kind=='assistant_answer':phase='answer prepared; waiting for investigator'
         elif kind=='checkpoint':self.counts['checkpoints']=event['count'];phase='automatic checkpoint'
         elif kind=='preliminary_progress':
+            if 'preliminary_successful' in event:
+                self.counts.update(preliminary=event['preliminary_successful'],subsequent=event['subsequent_successful'],
+                    successful=event['preliminary_successful']+event['subsequent_successful'],records=event['known_records'])
             phase='preliminary '+event['phase'] if event.get('phase') in ('intake complete','discovery result','discovery started','original hydration','briefing preparation','preliminary partial','preliminary completed','first inference started',*SCHEMAS) else 'preliminary active'
             phase+=''.join(' '+k+'='+str(event[k]) for k in ('candidates','evaluated','original_records','fields') if type(event.get(k)) is int)
         elif kind=='paused':phase='paused'

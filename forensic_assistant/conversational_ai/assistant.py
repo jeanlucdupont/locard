@@ -7,11 +7,11 @@ from .preliminary import intake,prepare
 from .service import Paused,encoded
 from forensic_assistant.ai.backend import redact
 from forensic_assistant.ai.provider_diagnostics import ProviderFailure
-from forensic_assistant.investigation_ai.contracts import loads
 
 INTENTS=('corroborate_incident','process_timing','command_line','parent_process','activity_before','activity_after',
-         'inspect_original','interpret_evidence','exploratory','summary','clarification','unsupported')
-QUESTIONS={'process_timing':'When was the recorded activity (if timestamped)?', 'parent_process':'What parent process was recorded (if available)?',
+         'inspect_original','interpret_evidence','exploratory','summary','clarification','unsupported',
+         'matching_records','recommendations','unsupported_network','unsupported_files','unsupported_persistence')
+QUESTIONS={'matching_records':'Show more matching records.', 'recommendations':'What should I investigate next?', 'process_timing':'When was the recorded activity (if timestamped)?', 'parent_process':'What parent process was recorded (if available)?',
            'command_line':'What command line was recorded (if available)?', 'activity_before':'What happened beforehand (requires one timestamp anchor)?',
            'activity_after':'What happened afterward (requires one timestamp anchor)?', 'inspect_original':'Show the original evidence.',
            'interpret_evidence':'What could these observations mean?', 'summary':'Summarize our findings.',
@@ -24,7 +24,7 @@ behavior does not prove effects; file timestamps do not prove execution; tempora
 Do not conclude the investigation or claim absence from partial coverage. Return control to the investigator.'''
 INTERPRET+=''' Explain command structure, meaningful arguments, possible purpose, benign alternatives and supported suspicious characteristics; do not merely repeat fields or infer executable functionality from its filename.
 A provider/channel-qualified Windows Security 4688 record reports process creation, not just a speculative execution possibility. Its presence does not prove all intended command effects completed, malicious intent, complete telemetry or perfect record reliability. Keep recorded observations distinct from uncertain interpretation; propose evidence that could distinguish alternatives.'''
-from .assistant_intake import CLASSIFY,extract,direct,mapped,resolve_v2,IntakeError
+from .assistant_intake import extract,IntakeError
 
 
 def validate_intent(value,question,context,scope):
@@ -33,7 +33,7 @@ def validate_intent(value,question,context,scope):
     if type(value['clarification']) is not str or len(value['clarification'].encode())>512:raise ValueError('Invalid clarification')
     if value['time_reference'] not in ('current_authorized_window','clarification'):raise ValueError('Invalid time reference')
     eid=value['evidence_id']
-    if eid is not None and (type(eid) is not str or eid not in context.get('evidence_ids',[])):raise ValueError('Unknown context reference')
+    if eid is not None and (type(eid) is not str or eid not in context.get('evidence_ids',[])+([context['selected']] if context.get('selected') else [])):raise ValueError('Unknown context reference')
     entities=value['entities']
     intake(question,dict(mode='exploratory',indicators=entities),scope)
     prior={e['value'] for e in context.get('entities',[])}
@@ -58,6 +58,7 @@ class Assistant:
             from .contracts import check
             check(s.scope,s.scope['case']);s.workspace.bound(s.scope,s.view)
             s.event('assistant_question',dict(text=question,selection=selection))
+            s.event('assistant_context_before',dict(selected=context.get('selected'),population=context.get('evidence_ids',[]),search_id=context.get('search_id')))
             if not context:
                 context=dict(contract='assistant-context-v1',narrative=question,entities=[],evidence_ids=[],selected=None,suggestions=[],inspection_offsets={})
                 self.save(context)
@@ -70,7 +71,7 @@ class Assistant:
             if reference is not None:
                 eid=s.workspace.resolve_reference(reference)
                 if eid is None:return self.clarify(context,IntakeError('invalid_evidence_reference','Unknown record reference in this session. Select a displayed reference.'))
-                context['evidence_ids']=[eid];context['selected']=eid
+                context['selected']=eid;context['explicit_selected']=eid
                 intent=dict(contract='assistant-intent-v1',intent='inspect_original',entities=[],evidence_id=eid,time_reference='current_authorized_window',clarification='');origin='analyst_record_selection'
             elif selection is not None:
                 if type(selection) is not int or not 1<=selection<=len(context['suggestions']):return self.finish(context,self.result('clarification','not_assessable',limitations=['Choose a displayed suggestion number or ask a question.']))
@@ -79,38 +80,26 @@ class Assistant:
                 origin='numbered_selection'
             elif structured is not None:intent=validate_intent(structured,question,context,s.scope);origin='explicit_structured'
             else:
-                current=candidates['items']
-                if not current and context.get('candidate_context'):
-                    current=[{**c,'origin':'prior_investigator_input'} for c in context['candidate_context']]
-                if not current:
-                    kinds={'process':'executable','path':'path','registry_key':'registry','ip':'ip','url':'url'}
-                    current=[dict(id='C'+str(i+1),type=kinds.get(e['type'],'unsupported_context'),value=e['value'],origin='prior_investigator_input') for i,e in enumerate(context['entities'][:8])]
-                refs={s.workspace.display_reference(e):e for e in context['evidence_ids']}
+                from .assistant_routing import classify,compatible
                 try:
-                    if direct(question,current):
-                        intent=dict(contract='assistant-intent-v1',intent='corroborate_incident',entities=[mapped(current[0],s.scope)],evidence_id=None,time_reference='current_authorized_window',clarification='');origin='direct_literal_request'
-                    else:
-                        raw=infer(s,'intent',CLASSIFY,dict(question=question,incident=context['narrative'],entities=context['entities'],candidates=current,
-                            evidence_refs=list(refs),selected=s.workspace.display_reference(context.get('selected')),supported_intents=INTENTS,
-                            authorized={k:s.scope[k] for k in ('source_ids','start','end','families','temporal_policy')}))
-                        try:value=loads(raw,max_bytes=8192)
-                        except (ValueError,TypeError):raise IntakeError('invalid_syntax','I could not read the classifier response safely. Rephrase or select an action.') from None
-                        if type(value) is dict and value.get('contract')=='assistant-intent-v1':
-                            try:intent=validate_intent(value,question,context,s.scope)
-                            except (ValueError,TypeError):raise IntakeError('invalid_structure','The legacy classification was invalid. Rephrase or select an action.') from None
-                            if intent['intent']=='corroborate_incident' and not intent['entities']:
-                                intent=resolve_v2(dict(contract='assistant-intent-v2',intent='corroborate_incident',candidate_ids=[],evidence_ref=None,clarification=None),current,refs,s.scope,INTENTS)
-                        else:intent=resolve_v2(value,current,refs,s.scope,INTENTS)
+                    intent,origin=classify(s,question,context)
+                    compatible(question,intent,context,origin)
+                    s.event('assistant_routing_compatibility',dict(intent=intent['intent'],accepted=True))
                 except IntakeError as exc:return self.clarify(context,exc)
             s.event('assistant_intent',dict(value=intent,origin=origin))
             # A requested new interval never modifies the approved interval.
+            if intent['intent'].startswith('unsupported_'):
+                names={'unsupported_network':'Process-specific network attribution','unsupported_files':'Process-to-file creation attribution','unsupported_persistence':'Process-specific persistence attribution'}
+                return self.finish(context,self.result(intent['intent'],'unsupported_capability',answer_text=names[intent['intent']]+' is not implemented by this assistant service. No unrelated search was executed; this does not establish absence of activity.'))
             if intent['time_reference']=='clarification' or intent['intent'] in ('clarification','unsupported'):
                 message='The requested service is unsupported. Select an available action.' if intent['intent']=='unsupported' else 'Clarify the process, record or time scope. Scope expansion requires a fresh explicit authorization.'
                 return self.finish(context,self.result(intent['intent'],'not_assessable',answer_text=message,limitations=[message]))
-            if intent['evidence_id'] is not None:context['selected']=intent['evidence_id']
+            if intent['evidence_id'] is not None:
+                context['selected']=intent['evidence_id']
+                if origin in ('numbered_selection','analyst_record_selection','explicit_structured'):context['explicit_selected']=intent['evidence_id']
             service=intent['intent'];s.event('assistant_service',dict(service=service,scope=s.scope,arguments=intent))
             t=time.monotonic()
-            answer=self.execute(service,intent,context,question)
+            answer=self.execute(service,intent,context,'/selection' if origin=='analyst_record_selection' or (origin=='numbered_selection' and intent['evidence_id']) else question)
             s.event('assistant_service_timing',dict(service=service,seconds=time.monotonic()-t))
             return self.finish(context,answer)
         except KeyboardInterrupt:
@@ -135,22 +124,35 @@ class Assistant:
 
     def finish(self,context,answer):
         ids=list(dict.fromkeys(p['evidence_id'] for p in answer.get('observations',[])))
-        if ids and answer['service']!='summary':
-            context['evidence_ids']=ids[:4];context['selected']=ids[0] if len(ids)==1 else None
-        available=['process_timing','command_line','parent_process','activity_before','activity_after','inspect_original','interpret_evidence','summary'] if context['evidence_ids'] else ['exploratory','summary']
+        if ids and answer['service'] in ('corroborate_incident','exploratory','matching_records'):
+            context['evidence_ids']=ids[:4]
+            if not context.get('explicit_selected'):context['selected']=ids[0] if len(ids)==1 else None
+        if context.get('explicit_selected'):context['selected']=context['explicit_selected']
+        available=['process_timing','command_line','parent_process','activity_before','activity_after','inspect_original','interpret_evidence','summary'] if context['evidence_ids'] or context.get('selected') else ['exploratory','summary']
+        available+=['recommendations']
+        from .assistant_search import more
+        if more(context):available+=['matching_records']
         priority=['interpret_evidence','parent_process','process_timing','activity_after','inspect_original'] if answer['service']=='command_line' else ['command_line','process_timing','parent_process','interpret_evidence','inspect_original'] if context.get('selected') else ['process_timing','command_line','summary']
+        if more(context):priority=['matching_records']+priority
         context['suggestions']=list(dict.fromkeys([i for i in priority if i in available]+available))
         if len(context['evidence_ids'])>1:context['suggestions']+=['inspect_original@'+eid for eid in context['evidence_ids']]
         answer['suggestions']=[dict(intent=i,question=QUESTIONS[i] if '@' not in i else 'Select and inspect matching observation '+str(context['evidence_ids'].index(i.split('@',1)[1])+1)) for i in context['suggestions']]
         answer['display_refs']={eid:self.session.workspace.display_reference(eid) for eid in ids}
         answer['selected_ref']=self.session.workspace.display_reference(context.get('selected'))
         answer['record_choices']={eid:self.session.workspace.display_reference(eid) for eid in context['evidence_ids']}
+        answer.setdefault('more_available',more(context))
+        self.session.event('assistant_context_after',dict(selected=context.get('selected'),population=context.get('evidence_ids',[]),search_id=context.get('search_id'),inspection_offsets=context.get('inspection_offsets',{})))
         self.session.event('assistant_answer',answer);self.save(context)
+        u=self.session.used
+        self.session.emit(dict(kind='assistant_accounting',preliminary=u['preliminary_successful'],subsequent=u['successful_forensic_operations'],records=len(self.session.known)))
         self.session.emit(dict(kind='assistant_answer',value=answer))
         return answer
 
     def execute(self,service,intent,context,question):
         s=self.session
+        from .assistant_search import begin,continuation,recommendations
+        if service=='matching_records':return continuation(self,context)
+        if service=='recommendations':return recommendations(self,context)
         if service=='summary':
             offset=context.get('summary_next',0) if question=='/summary next' else 0
             consolidated=s.workspace.assistant_summary(offset or 0);context['summary_next']=consolidated['next_offset']
@@ -161,18 +163,34 @@ class Assistant:
                     if f.get('timestamp_meaning') and not f.get('truncated') and not f.get('redacted') and type(f.get('value')) is str:
                         stamp,status=utc_timestamp(f['value'])
                         if status=='normalized':chronology.append(dict(evidence_id=page['evidence_id'],field=f['field'],value=f['value'],meaning=f['timestamp_meaning'],sort_time=stamp))
-            return self.result(service,'consolidated_findings',narrative=context['narrative'],indicators=context['entities'],observations=consolidated['observations'],consolidated=consolidated,chronology=sorted(chronology,key=lambda r:(r['sort_time'],r['evidence_id'],r['field']))[:20],limitations=[consolidated['limitation'],'Chronology orders at most 20 parseable recorded timestamps on this summary page; meanings differ and clock skew is unknown. No causal ordering is established.'])
+            history=[];history_size=0;history_more=False
+            for row in s.workspace.db.execute('SELECT data FROM assistant_search_pages ORDER BY sequence LIMIT 81'):
+                if len(history)>=80 or history_size+len(row[0].encode())>16384:history_more=True;break
+                history.append(json.loads(row[0]));history_size+=len(row[0].encode())
+            return self.result(service,'consolidated_findings',search_history=history,search_history_more=history_more,original_indicators=context.get('original_indicators',[]),narrative=context['narrative'],indicators=context['entities'],observations=consolidated['observations'],consolidated=consolidated,chronology=sorted(chronology,key=lambda r:(r['sort_time'],r['evidence_id'],r['field']))[:20],limitations=[consolidated['limitation'],'Chronology orders at most 20 parseable recorded timestamps on this summary page; meanings differ and clock skew is unknown. No causal ordering is established.'])
         if service in ('corroborate_incident','exploratory'):
             indicators=intent['entities'] or context['entities']
             if service!='exploratory' and not indicators:return self.result(service,'not_assessable',limitations=['Supply an explicit indicator, or choose exploratory discovery. No broad search was started.'])
-            if indicators:context['entities']=indicators
-            context['evidence_ids']=[];context['selected']=None;context['inspection_offsets']={}
+            focus=lambda items:[(i['artifact'],i['type'],i['value']) for i in items]
+            changed=focus(indicators)!=focus(context['entities']) or service=='exploratory'
+            # Do not mutate selection until deterministic preparation succeeds.
+
             brief=prepare(s,intake(question,dict(mode='exploratory' if service=='exploratory' else 'directed',indicators=indicators),s.scope))
-            pages=brief['original_pages'];context['inspection_offsets']={}
-            return self.result(service,('evidence_discovered' if service=='exploratory' else 'matching_indicator_found') if pages else 'matching_evidence_not_found',observations=pages,coverage=brief['searches'],availability=brief['availability'],selection=brief['selection'],
+            pages=brief['original_pages']
+            if not pages and any(isinstance(v,dict) and v.get('operation') for v in brief['limitations']):
+                return self.result(service,'search_failed',coverage=brief['searches'],limitations=brief['limitations'],answer_text='The search failed; previous selection and search cursors are preserved.')
+            if changed:
+                context['selected']=None;context['explicit_selected']=None;context['inspection_offsets']={}
+                s.event('assistant_selection_reset',dict(reason='new_explicit_search_focus'))
+            if not context.get('original_indicators') and indicators:context['original_indicators']=deepcopy(indicators)
+            context['entities']=indicators
+            if not pages:context['evidence_ids']=[]
+            begin(s,context,brief)
+            return self.result(service,('evidence_discovered' if service=='exploratory' else 'matching_indicator_found') if pages else 'matching_evidence_not_found',indicators=indicators,observations=pages,coverage=brief['searches'],availability=brief['availability'],selection=brief['selection'],search_counts=dict(retrieved=brief['selection']['candidates'],hydrated=brief['selection']['hydrated'],displayed=len(pages),total_matches=None,ai_disclosed_by_service=0),
                 reported_observations=[dict(text=question,status='not_assessable',reason='Indicator matches do not validate the narrative or establish execution/causality.')],
                 limitations=brief['limitations']+['Matches concern recorded indicators only. Missing matches under bounded search do not prove absence. No semantic contradiction was established.'])
-        if intent['entities'] and intent['entities']!=context['entities']:
+        key=lambda items:[(i['artifact'],i['type'],i['value']) for i in items]
+        if intent['entities'] and key(intent['entities'])!=key(context['entities']):
             matches=self.execute('corroborate_incident',intent,context,question)
             ids=[p['evidence_id'] for p in matches['observations']]
             if not ids:return matches
@@ -181,14 +199,18 @@ class Assistant:
         ids=[selected] if selected else context['evidence_ids']
         if not ids:return self.result(service,'not_assessable',limitations=['No selected original evidence. Corroborate an indicator first.'])
         if len(ids)>1 and service in ('activity_before','activity_after','inspect_original','interpret_evidence'):
-            return self.result(service,'ambiguous',ambiguities=ids,limitations=['Several observations match. Ask for one exact evidence ID from the previous answer before this operation.'])
+            return self.result(service,'ambiguous',ambiguities=ids,limitations=['Several observations match. Use /select with a displayed E# reference before this operation.'])
         pages=[]
         for eid in ids[:4]:
-            if service=='inspect_original':
-                offset=0 if question=='/original' else context['inspection_offsets'].get(eid,0)
+            if service=='inspect_original' and question=='/selection':
+                page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=12))
+            elif service=='inspect_original':
+                offset=context['inspection_offsets'].get(eid,0) if question=='/original next' else 0
+                if offset is None:return self.result(service,'original_exhausted',answer_text='End of original record. Use /original to restart inspection.')
                 page=operation(s,'show_evidence',dict(evidence_id=eid,offset=offset,limit=40))
+                if page.get('operation_failed'):return self.result(service,'search_failed',limitations=page.get('limitations',[]),answer_text='Original inspection failed; its cursor has not advanced.')
                 if page.get('next_offset') is not None:context['inspection_offsets'][eid]=page['next_offset']
-                else:context['inspection_offsets'][eid]=0
+                else:context['inspection_offsets'][eid]=None
             else:page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=40))
             if page.get('evidence_id'):pages.append(page)
         if service in ('activity_before','activity_after'):
@@ -223,7 +245,7 @@ class Assistant:
             return self.result(service,status,observations=selected[:10],coverage=coverage,limitations=['Five-minute same-host search clamped to approval, then directional timestamp filtering. Bounded candidates may omit matching evidence; not a definitive absence. Timestamp meanings differ and proximity is not causality. At most ten records displayed.'])
         if service=='interpret_evidence':
             if not pages:return self.result(service,'not_assessable',limitations=['Original evidence unavailable.'])
-            text=infer(s,'interpretation',INTERPRET,dict(question=question,incident=context['narrative'],limitations=['Partial retained observations only; no causal or successful-execution conclusion follows automatically.']),pages)
+            text=infer(s,'interpretation',INTERPRET,dict(question=question,limitations=['Partial retained observations only; no causal or successful-execution conclusion follows automatically.']),pages)
             return self.result(service,'unverified_interpretation',observations=pages,interpretation=text,limitations=['AI interpretation has not been independently verified.'])
         if service!='inspect_original':
             def relevant(field):
@@ -234,7 +256,7 @@ class Assistant:
                 fields=[f for f in page['fields'] if relevant(f)]
                 if fields:selected.append({**page,'fields':fields})
             pages=selected
-        return self.result(service,'recorded_observations' if pages else 'not_assessable',observations=pages,
+        return self.result(service,'recorded_observations' if pages else 'not_assessable',observations=pages,inspection_phase='overview' if question=='/selection' else 'continuation' if question=='/original next' else 'start' if service=='inspect_original' else None,
             limitations=['Bounded original fields; missing selected fields are not proof of absence. Timestamp meanings, redaction and truncation remain applicable.',
                 'Parent identity is directly recorded where shown; PID correlation or a complete process tree is not implemented.' if service=='parent_process' else 'Recorded values do not establish intended effects or successful payload execution.'])
 

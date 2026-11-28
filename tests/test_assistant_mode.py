@@ -28,7 +28,7 @@ def test_human_multi_turn_and_reconstruction(tmp_path):
         first=a.ask('Suspected reviewer.exe activity')
         assert first['observations'] and first['reported_observations'][0]['status']=='not_assessable'
         eid=first['observations'][0]['evidence_id']
-        timing=a.ask('1',selection=1)
+        timing=a.ask('Timing selection',selection=a.context()['suggestions'].index('process_timing')+1)
         assert any(f['timestamp_meaning'] for p in timing['observations'] for f in p['fields'])
         command=a.ask('What command?',structured=intent('command_line',eid=eid))
         assert 'reviewer.exe document' in json.dumps(command) and s.used['requests']==1
@@ -54,7 +54,7 @@ def test_negative_coverage_no_auto_exploration(tmp_path):
         assert not answer['observations'] and s.used['requests']==0
         assert 'absence' in render(answer) and not s.closed
         assert 'missing.exe' in render(answer) and 'Coverage is bounded' in render(answer)
-        assert set(a.context()['suggestions'])=={'exploratory','summary'}
+        assert set(a.context()['suggestions'])=={'exploratory','summary','recommendations'}
     finally:s.close()
 
 
@@ -75,7 +75,7 @@ def test_ambiguous_context_scope_and_parent(tmp_path):
         ambiguous=a.ask('Explain it',structured=intent('interpret_evidence'))
         assert ambiguous['status']=='ambiguous' and s.used['requests']==0
         parent=a.ask('Parent?',structured=intent('parent_process'))
-        assert 'PID' in render(parent) and parent['status']=='not_assessable'
+        assert 'recorded parent' in render(parent) and parent['status']=='not_assessable'
         eid=a.context()['evidence_ids'][0]
         a.ask('Parent of selected record?',structured=intent('parent_process',eid=eid))
         command=a.ask('Its command?',structured=intent('command_line'))
@@ -192,7 +192,10 @@ def test_retained_assistant_diagnostic_with_mock(tmp_path,bad_first):
         assert 'tools' not in body
         data=json.loads(body['messages'][1]['content']);q=data['question']
         if 'assistant-intent-v2' in body['messages'][0]['content']:
-            if 'appear intended' in q:
+            if q in ('When was this process created?','What happened beforehand?','What happened afterward?'):
+                kind={'When was this process created?':'process_timing','What happened beforehand?':'activity_before','What happened afterward?':'activity_after'}[q]
+                value=dict(contract='assistant-intent-v2',intent=kind,candidate_ids=[],evidence_ref=data['selected'],clarification=None)
+            elif 'appear intended' in q:
                 value=dict(contract='assistant-intent-v2',intent='interpret_evidence',candidate_ids=[],evidence_ref=data['selected'],clarification=None)
             else:value=dict(contract='assistant-intent-v2',intent='corroborate_incident',candidate_ids=['C1'],evidence_ref=None,clarification=None)
             text='invalid classifier syntax' if bad_first and len(calls)==1 else json.dumps(value)
@@ -209,7 +212,7 @@ def test_retained_assistant_diagnostic_with_mock(tmp_path,bad_first):
             assert not result['checks']['initial_service'] and not result['checks']['corroborated']
             assert result['checks']['direct_search'] and result['checks']['complete_conversation'] and result['checks']['negative_corroboration']
         else:assert all(result['checks'].values()),result
-        assert result['usage']['requests']==3 and len(server.calls)==3
+        assert result['usage']['requests']==6 and len(server.calls)==6
         assert (tmp_path/'conversation.txt').exists() and (tmp_path/'progress.txt').exists()
 
 

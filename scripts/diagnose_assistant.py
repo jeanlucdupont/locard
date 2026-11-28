@@ -39,6 +39,18 @@ def run(directory,client,timeout=180,output_tokens=2048,request_budget=12,live_p
         ask('Show original evidence','inspect_original')
         negative=ask('Search for the process absent-fixture-6194.exe.')
         ask('Summarize our findings','summary')
+        restored=ask('Search for the process reviewer.exe.')
+        if restored['observations']:
+            selected=restored['observations'][1] if len(restored['observations'])>1 else restored['observations'][0]
+            ask('Restore explicit control selection',reference=s.workspace.display_reference(selected['evidence_id']))
+        natural=[('When was this process created?','process_timing'),('What command line was recorded?','command_line'),
+            ('What launched it?','parent_process'),('Did this process connect to the Internet?','unsupported_network'),
+            ('Did it create any files?','unsupported_files'),('Is there evidence that this process established persistence?','unsupported_persistence'),
+            ('Show me all matching executions of reviewer.exe.','matching_records'),('What should I investigate next?','recommendations'),
+            ('What happened beforehand?','activity_before'),('What happened afterward?','activity_after')]
+        for question,expected in natural:
+            ask(question);answers[-1]['expected_service']=expected
+        ask('/more');ask('Summarize our findings')
     except Exception as exc:failure=dict(category=type(exc).__name__,reason=getattr(exc,'category',str(exc)))
     finally:
         try:
@@ -51,7 +63,7 @@ def run(directory,client,timeout=180,output_tokens=2048,request_budget=12,live_p
     one=reconstruct(s.journal.path,root/'reconstructed-one');two=reconstruct(s.journal.path,root/'reconstructed-two')
     interpretation=next((r for r in answers if r['answer'].get('interpretation')),None)
     checks=dict(case_unchanged=hashlib.sha256(path.read_bytes()).hexdigest()==before,worker_closed=s.worker.process.poll() is not None,
-        reconstruction_equal=one==two,complete_conversation=len(answers)==10,
+        reconstruction_equal=one==two,complete_conversation=len(answers)==24,natural_routing=all(r['answer']['service']==r['expected_service'] for r in answers if 'expected_service' in r),
         initial_service=bool(answers and answers[0]['answer']['service']=='corroborate_incident'),
         corroborated=bool(answers and answers[0]['answer']['observations']),
         direct_search=bool(len(answers)>1 and answers[1]['answer']['observations'] and answers[1]['requests']==0),

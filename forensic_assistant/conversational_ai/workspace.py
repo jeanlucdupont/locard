@@ -11,7 +11,7 @@ from pathlib import Path
 from forensic_assistant.investigation_ai.storage import DirectoryGuard,local_path
 from forensic_assistant.investigation_ai.transcript import digest,CONVERSATION_BYTES,CONVERSATION_EVENTS,validate_evidence_state
 
-VERSION=2
+VERSION=3
 ZERO='0'*64
 def encoded(v):return json.dumps(v,sort_keys=True,ensure_ascii=True,separators=(',',':'),allow_nan=False)
 def signature(v):return hashlib.sha256(encoded(v).encode()).hexdigest()
@@ -83,6 +83,9 @@ CREATE INDEX note_kind_status ON notes(kind,status,event);
 CREATE INDEX note_supersedes ON notes(supersedes);
 CREATE INDEX note_status ON notes(status,event);
 CREATE TABLE populations(id TEXT PRIMARY KEY,event INTEGER NOT NULL REFERENCES events(sequence),metadata TEXT NOT NULL);
+CREATE TABLE assistant_search_pages(sequence INTEGER PRIMARY KEY REFERENCES events(sequence),search_id TEXT NOT NULL,data TEXT NOT NULL);
+CREATE INDEX assistant_search_order ON assistant_search_pages(search_id,sequence);
+CREATE TABLE assistant_search_seen(search_id TEXT NOT NULL,eid TEXT NOT NULL REFERENCES evidence(eid),PRIMARY KEY(search_id,eid));
 CREATE TABLE assistant_aliases(number INTEGER PRIMARY KEY,eid TEXT NOT NULL UNIQUE REFERENCES evidence(eid));
 CREATE TABLE assistant_findings(eid TEXT NOT NULL, pointer TEXT NOT NULL, digest TEXT NOT NULL, field TEXT NOT NULL,
  first_event INTEGER NOT NULL REFERENCES events(sequence), last_event INTEGER NOT NULL REFERENCES events(sequence),
@@ -108,7 +111,7 @@ class Workspace:
             self.db.execute('PRAGMA journal_mode=DELETE');self.db.execute('PRAGMA synchronous=FULL')
             self.db.execute('PRAGMA temp_store=MEMORY');self.db.execute('PRAGMA cache_size=-4096')
             self.db.enable_load_extension(False)
-            self.db.executescript(SCHEMA);self.db.execute('PRAGMA user_version=1')
+            self.db.executescript(SCHEMA);self.db.execute('PRAGMA user_version='+str(VERSION))
             self.db.executemany('INSERT INTO meta VALUES (?,?)',[('session',session_id),('chain',ZERO),('next','0')]);self.db.commit()
             self.fts5_available=any('ENABLE_FTS5' in row[0] for row in self.db.execute('PRAGMA compile_options'))
         except BaseException:self.close();raise
@@ -157,6 +160,9 @@ class Workspace:
             hashes=[signature(page) for page in d['original_pages']]
             if any(not db.execute('SELECT 1 FROM actions WHERE result_digest=?',(h,)).fetchone() for h in hashes):raise ValueError('UNKNOWN_BRIEFING_RESULT')
             db.execute('INSERT OR IGNORE INTO meta VALUES (?,?)',('briefing:'+signature(d),encoded(hashes)))
+        elif kind=='assistant_search_page':
+            db.execute('INSERT INTO assistant_search_pages VALUES (?,?,?)',(seq,d['search_id'],encoded(d)))
+            db.executemany('INSERT OR IGNORE INTO assistant_search_seen VALUES (?,?)',[(d['search_id'],eid) for eid in d['evidence_ids']])
         elif kind=='assistant_context':
             if d.get('contract')!='assistant-context-v1':raise ValueError('Invalid assistant context')
             db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',('assistant_context',encoded(d)))
@@ -389,7 +395,7 @@ class Workspace:
     def fingerprint(self):
         # Explicit historical validation only, not a per-request context operation.
         h=hashlib.sha256()
-        for table in ('meta','events','actions','evidence','fields','action_evidence','disclosures','field_exposures','verifications','notes','populations','assistant_aliases','assistant_findings','assistant_summary_notes'):
+        for table in ('meta','events','actions','evidence','fields','action_evidence','disclosures','field_exposures','verifications','notes','populations','assistant_search_pages','assistant_search_seen','assistant_aliases','assistant_findings','assistant_summary_notes'):
             columns=[r[1] for r in self.db.execute('PRAGMA table_info('+table+')')]
             h.update(table.encode())
             for row in self.db.execute('SELECT * FROM '+table+' ORDER BY '+','.join(columns)):

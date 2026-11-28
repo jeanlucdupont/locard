@@ -61,7 +61,9 @@ def prepare(session,info):
     start=time.monotonic();summaries=[];pools=[];pages=[];limitations=[];operation_ids=[];hydrated=0
     available=json.loads(session.workspace.meta('artifact_availability') or '{}')
     progress=Progress(session.workspace,session.scope,session.view,session.journal.count)
-    def status(phase,**counts):session.emit(dict(kind='preliminary_progress',phase=phase,**counts))
+    def status(phase,**counts):
+        session.emit(dict(kind='preliminary_progress',phase=phase,preliminary_successful=session.used['preliminary_successful'],
+            subsequent_successful=session.used['successful_forensic_operations'],known_records=len(session.known),**counts))
     session.event('preliminary_intake',info);status('intake complete');status('discovery started')
     def run(name,args):
         session.admit('operations');session.checkpoint();check(session.scope,session.scope['case'])

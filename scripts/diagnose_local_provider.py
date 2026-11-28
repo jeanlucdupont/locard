@@ -279,7 +279,9 @@ def main():
     p.add_argument('--progress',action='store_true',help='Synthetic diagnostic liveness and counters on stderr; stdout remains JSON')
     p.add_argument('--preliminary',action='store_true',help='Run deterministic scoped discovery and substantive hydration before first inference')
     p.add_argument('--assistant',action='store_true',help='Retained human-led multi-turn synthetic acceptance scenario')
+    p.add_argument('--intent-recognition',action='store_true',help='Retained classification-only synthetic question set; production classifier, no service dispatch per question')
     args=p.parse_args()
+    if args.intent_recognition and (not args.synthetic_investigation or args.assistant or args.preliminary or args.mock or args.tokenization or args.full_catalog):p.error('--intent-recognition requires only --synthetic-investigation')
     if args.preliminary and not args.synthetic_investigation:p.error('--preliminary requires --synthetic-investigation')
     if args.assistant and (not args.synthetic_investigation or args.preliminary or args.mock or args.tokenization or args.full_catalog):p.error('--assistant requires --synthetic-investigation without other diagnostic modes')
     if args.progress and (not args.synthetic_investigation or args.mock):p.error('--progress requires --synthetic-investigation')
@@ -295,7 +297,10 @@ def main():
             if args.tokenization:result=tokenization_probe(client,args.timeout,args.output_tokens)
             elif args.full_catalog:result=full_catalog(client,args.timeout,args.output_tokens)
             elif args.synthetic_investigation:
-                if args.assistant:
+                if args.intent_recognition:
+                    from scripts.diagnose_assistant_intents import run as intent_run
+                    run=lambda tmp:intent_run(tmp,client,args.timeout,args.output_tokens,args.diagnostic_requests,args.progress)
+                elif args.assistant:
                     from scripts.diagnose_assistant import run as assistant_run
                     run=lambda tmp:assistant_run(tmp,client,args.timeout,args.output_tokens,args.diagnostic_requests,args.progress)
                 else:run=lambda tmp:synthetic_investigation(tmp,client,args.timeout,args.output_tokens,args.diagnostic_requests,args.progress,args.preliminary)

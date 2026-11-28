@@ -331,3 +331,6 @@ report-bundles/
 !/scripts/diagnose_assistant.py
 !/docs/LOCARD_6_193_INTERACTIVE_FORENSIC_ASSISTANT.md
 !/docs/LOCARD_6_194_NATURAL_LANGUAGE_AND_INVESTIGATOR_EXPERIENCE.md
+
+!docs/LOCARD_6_195_INTENT_ROUTING_AND_CONTEXT_PROTECTION.md
+!/scripts/diagnose_assistant_intents.py
