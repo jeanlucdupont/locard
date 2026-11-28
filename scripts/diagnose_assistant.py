@@ -18,21 +18,27 @@ def run(directory,client,timeout=180,output_tokens=2048,request_budget=12,live_p
     s=None;answers=[];failure=None;started=time.monotonic()
     try:
         s=Session(scope,client,lambda _:True,emit=display);a=Assistant(s)
-        def ask(question,kind=None):
-            selection=a.context()['suggestions'].index(kind)+1 if kind else None
-            requests=s.used['requests'];answer=a.ask(question,selection=selection)
-            answers.append(dict(question=question,selection=selection,answer=answer,requests=s.used['requests']-requests))
+        def ask(question,kind=None,reference=None):
+            requests=s.used['requests'];selection=None;error=None
+            try:
+                if kind:selection=a.context()['suggestions'].index(kind)+1
+                answer=a.ask(question,selection=selection,reference=reference)
+            except Exception as exc:
+                error=getattr(exc,'category',type(exc).__name__)
+                answer=dict(service=kind or 'diagnostic_question',status='not_assessable',observations=[],coverage=[],limitations=['Scenario could not complete: '+error],suggestions=[])
+            answers.append(dict(question=question,selection=selection,reference=reference,answer=answer,requests=s.used['requests']-requests,error=error))
             return answer
         first=ask('We suspect reviewer.exe activity during the approved synthetic window. What retained evidence matches?')
-        if not first['observations']:raise ValueError('Initial corroboration did not return observations')
+        direct=ask('Search for the process reviewer.exe.')
+        alias=s.workspace.display_reference(direct['observations'][0]['evidence_id']) if direct['observations'] else 'E0'
+        ask('Select one matching observation',reference=alias)
         ask('When was the recorded activity?','process_timing')
         ask('What command line was recorded?','command_line')
-        # The human scenario explicitly chooses one observed candidate, not the model.
-        eid=first['observations'][0]['evidence_id']
-        ask('What does the recorded command for evidence '+eid+' appear intended to do? Do not assume effects occurred.')
+        ask('What does the selected recorded command appear intended to do? Do not assume its effects occurred.')
+        ask('What happened beforehand?','activity_before')
         ask('Show original evidence','inspect_original')
+        negative=ask('Search for the process absent-fixture-6194.exe.')
         ask('Summarize our findings','summary')
-        negative=ask('Now corroborate the separate process absent-fixture-6193.exe within the same approved window.')
     except Exception as exc:failure=dict(category=type(exc).__name__,reason=getattr(exc,'category',str(exc)))
     finally:
         try:
@@ -45,13 +51,14 @@ def run(directory,client,timeout=180,output_tokens=2048,request_budget=12,live_p
     one=reconstruct(s.journal.path,root/'reconstructed-one');two=reconstruct(s.journal.path,root/'reconstructed-two')
     interpretation=next((r for r in answers if r['answer'].get('interpretation')),None)
     checks=dict(case_unchanged=hashlib.sha256(path.read_bytes()).hexdigest()==before,worker_closed=s.worker.process.poll() is not None,
-        reconstruction_equal=one==two,complete_conversation=len(answers)==7,
+        reconstruction_equal=one==two,complete_conversation=len(answers)==10,
         initial_service=bool(answers and answers[0]['answer']['service']=='corroborate_incident'),
         corroborated=bool(answers and answers[0]['answer']['observations']),
+        direct_search=bool(len(answers)>1 and answers[1]['answer']['observations'] and answers[1]['requests']==0),
         substantive_command=any(f['field']=='/command_line' for r in answers for p in r['answer']['observations'] for f in p.get('fields',[])),
-        deterministic_no_inference=all(r['requests']==0 for r in answers if r['selection'] is not None),
-        interpretation_received=bool(interpretation),negative_corroboration=bool(answers and answers[-1]['answer']['status']=='matching_evidence_not_found'))
-    requests=[e for e in events(s.journal.path) if e['kind'] in ('provider_attempt','provider_response','assistant_turn_timing','assistant_service_timing','assistant_provider_timing')]
+        deterministic_no_inference=all(r['requests']==0 for r in answers if r['selection'] is not None or r.get('reference') is not None or r['question'].startswith('Search for the process ')),
+        interpretation_received=bool(interpretation),negative_corroboration=bool(answers and any(r['answer']['status']=='matching_evidence_not_found' and 'absent-fixture' in r['question'] for r in answers)))
+    requests=[e for e in events(s.journal.path) if e['kind'] in ('provider_attempt','provider_response','assistant_turn_timing','assistant_service_timing','assistant_provider_timing','assistant_candidates','assistant_intent','assistant_intent_rejected')]
     checks['interpretation_originals']=any(e['kind']=='provider_attempt' and e['data'].get('phase')=='interpretation' and 'reviewer.exe document' in json.dumps(e['data']['messages']) for e in requests)
     (root/'requests-and-timings.json').write_text(json.dumps(requests,indent=2),encoding='utf-8')
     return dict(mode='assistant',outcome='COMPLETED' if not failure else 'DIAGNOSTIC_STOPPED',failure=failure,checks=checks,

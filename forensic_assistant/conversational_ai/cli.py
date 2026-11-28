@@ -9,6 +9,7 @@ from forensic_assistant.terminal import safe_span_text
 def configure(commands):
     p=commands.add_parser('conversation-chat',help='Converse with an evidence-using AI investigator')
     p.add_argument('--mode',choices=('assistant','exploratory'),default='exploratory',help='Assistant answers one human-led question at a time; exploratory preserves autonomous tool use')
+    p.add_argument('--verbose',action='store_true',help='Show technical assistant authorization and operation details')
     p.add_argument('--preliminary',choices=('exploratory','directed'),help='Deterministic preparation before the first AI request; optional, not a rigid tool workflow')
     p.add_argument('--indicator',action='append',default=[],help='Directed intake JSON: artifact, type, value, provenance; repeat up to eight')
     p.add_argument('--local-endpoint',help='Explicit loopback llama.cpp HTTP endpoint; no cloud fallback')
@@ -66,17 +67,29 @@ def _run(args,read=None,write=None,provider=None):
         preliminary=dict(mode=args.preliminary,indicators=[json.loads(v) for v in getattr(args,'indicator',[])])
         intake(question,preliminary,scope)
     def approve(value):
-        write(authorization_text(value))
+        write(assistant_authorization_text(value) if assistant_mode and not args.verbose else authorization_text(value))
         if preliminary:write('Deterministic preliminary mode: '+preliminary['mode']+'. Preparation uses the same operation/time budgets and read view before AI inference.')
-        write('Read-only tools: '+', '.join(t['function']['name'] for t in catalog())+'.')
-        write('Sensitive local notebook: '+safe_span_text(value['case']+'.conversations'))
-        return read(('Approve this investigation and loopback model disclosure? [y/N] ' if value.get('local') else 'Approve this investigation and external disclosure? [y/N] ')).strip().lower() in ('y','yes')
+        if not assistant_mode or args.verbose:
+            write('Read-only tools: '+', '.join(t['function']['name'] for t in catalog())+'.')
+            write('Sensitive local notebook: '+safe_span_text(value['case']+'.conversations'))
+        prompt='Approve this investigation and '+('local' if value.get('local') else 'external')+' disclosure? [y/N/details] '
+        response=read(prompt).strip().lower()
+        if response=='details':write(authorization_text(value));response=read(prompt).strip().lower()
+        return response in ('y','yes')
     def emit(event):
-        if event['kind']=='preliminary_progress':write('Preliminary investigation: '+safe_span_text(event['phase'])+''.join(' '+k+'='+str(event[k]) for k in ('candidates','evaluated','original_records','fields') if type(event.get(k)) is int))
+        concise=assistant_mode and not getattr(args,'verbose',False)
+        if event['kind']=='preliminary_progress':
+            if concise:
+                label={'discovery started':'Searching retained evidence...', 'discover_security_signals':'Searching retained security events...', 'discover_execution_behaviors':'Examining recorded process activity...', 'activity_overview':'Reviewing retained activity...', 'briefing preparation':'Preparing preliminary findings...'}
+                if event['phase'] in label:write(label[event['phase']])
+            else:write('Preliminary investigation: '+safe_span_text(event['phase'])+''.join(' '+k+'='+str(event[k]) for k in ('candidates','evaluated','original_records','fields') if type(event.get(k)) is int))
         elif event['kind']=='interpretation':write('AI interpretation — unverified\n'+safe_span_text(event['text']))
         elif event['kind']=='activity':write(safe_span_text(event['text']))
         elif event['kind']=='progress':
             state=event['status'];elapsed=event['elapsed_seconds'];operation=safe_span_text(event['operation'])
+            if concise and operation.startswith('Preliminary '):
+                if state in ('started','completed') and elapsed<1:return
+                operation='Retrieving relevant original evidence' if 'original' in operation else 'Searching retained evidence'
             if state=='started':write(operation+'...')
             else:
                 write(operation+': '+state+f' ({elapsed:.1f} seconds).'+(f" {event['processed']} records; {event['groups']} groups." if 'processed' in event else ''))
@@ -91,13 +104,14 @@ def _run(args,read=None,write=None,provider=None):
         elif event['kind']=='completed':
             write('Session outcome: '+safe_span_text(event['reason'])+('. Cleanup confirmed.' if event['cleanup_confirmed'] else '. CLEANUP_LIMITATION: process cleanup could not be confirmed.'))
     if getattr(args,'progress_seconds',30)<=0:raise ValueError('Progress interval must be positive')
-    write('Checkpoint policy: '+('pause for analyst' if getattr(args,'pause_at_checkpoint',False) else 'automatic continuation')+' every '+str(getattr(args,'checkpoint_seconds',600))+' active seconds.')
+    if not assistant_mode or args.verbose:write('Checkpoint policy: '+('pause for analyst' if getattr(args,'pause_at_checkpoint',False) else 'automatic continuation')+' every '+str(getattr(args,'checkpoint_seconds',600))+' active seconds.')
     session=Session(scope,provider,approve,emit=emit,progress_interval=getattr(args,'progress_seconds',30),checkpoint_seconds=getattr(args,'checkpoint_seconds',600),pause_at_checkpoint=getattr(args,'pause_at_checkpoint',False))
     if assistant_mode:
         from .assistant import Assistant,render
-        assistant=Assistant(session)
+        assistant=Assistant(session);last_answer=None
     write('Controls: /status, /summary, /exit; Ctrl+C interrupts active work; completed work is retained. Natural language changes priorities.')
     write('Notebook session: '+session.journal.id)
+    if assistant_mode:write('Controls: /select E#, /original [next] (full fields), /details (last result), /actions, /summary [next], /status, /exit.')
     try:
         while True:
             if question in ('/exit','/cancel'):break
@@ -106,11 +120,17 @@ def _run(args,read=None,write=None,provider=None):
             elif question:
                 try:
                     if assistant_mode:
-                        if question=='/summary':
-                            structured=dict(contract='assistant-intent-v1',intent='summary',entities=[],evidence_id=None,time_reference='current_authorized_window',clarification='')
+                        if question in ('/details','/actions'):
+                            write(render(last_answer,technical=question=='/details',all_actions=question=='/actions') if last_answer else 'No answer is available yet.')
+                            question=read('Analyst> ').strip();continue
+                        if question.startswith('/select '):answer=assistant.ask(question,reference=question[8:].strip())
+                        elif question in ('/summary','/summary next','/original','/original next'):
+                            structured=dict(contract='assistant-intent-v1',intent='inspect_original' if question.startswith('/original') else 'summary',entities=[],evidence_id=None,time_reference='current_authorized_window',clarification='')
                             answer=assistant.ask(question,structured=structured)
                         else:answer=assistant.ask(question,selection=int(question) if question.isdigit() else None)
-                        write(render(answer))
+                        import time
+                        begun=time.monotonic();write(render(answer,technical=question.startswith('/original') or args.verbose));last_answer=answer
+                        session.event('assistant_render_timing',dict(seconds=time.monotonic()-begun,technical=question.startswith('/original') or args.verbose))
                     else:
                         selected_preliminary=preliminary;preliminary=None
                         session.submit(question,preliminary=selected_preliminary)
@@ -174,6 +194,20 @@ def authorization_text(value):
             'Auxiliary template/tokenizer requests may repeat approved local evidence; charged separately, with no verification authority.',
             'Local server is analyst-owned; disconnecting Locard cannot confirm server-side generation cancellation.'])
     return safe_span_text('\n'.join(lines))
+
+
+def assistant_authorization_text(value):
+    from pathlib import Path
+    limits=value['limits'];local=bool(value.get('local'))
+    configured=', '.join(k.replace('_',' ')+'='+str(limits[k]) for k in ('requests','operations','active_seconds','tokens','records','disclosure_bytes') if limits[k] is not None)
+    return safe_span_text('\n'.join(['Proposed read-only investigation','Case: '+Path(value['case']).parent.name,
+        'Sources: '+', '.join(value['source_ids']),'Approved window: '+value['start']+' to '+value['end']+' (exclusive)',
+        'Authorized evidence: '+', '.join(value['families']), 'AI: '+value['provider']+' / '+value['model'],
+        'Relevant evidence and investigator context will be disclosed '+('to the approved local model.' if local else 'externally to the selected provider.'),
+        'The window selects eligible records; bounded record context may include out-of-window timestamps.',
+        'Resource limits: '+(configured or 'No session-wide limits selected; per-operation safeguards apply.'),
+        'Ctrl+C interrupts Locard.'+(' Local server generation may continue.' if local else ''),
+        'Type details for full technical configuration before approving.']))
 
 
 def status_text(value):

@@ -37,7 +37,7 @@ def test_human_multi_turn_and_reconstruction(tmp_path):
         inspected=a.ask('Show originals',structured=intent('inspect_original'))
         assert inspected['observations'] and inspected['observations'][0]['fields']
         summary=a.ask('Summary',structured=intent('summary'))
-        assert summary['narrative']=='Suspected reviewer.exe activity' and summary['answers']
+        assert summary['narrative']=='Suspected reviewer.exe activity' and summary['consolidated']['observations']
         assert not s.closed and len(seen)==1 and 'unverified' in render(summary)
         assert s.workspace.engagement()['counts']['fields_possibly_disclosed']>0
     finally:s.close()
@@ -54,7 +54,7 @@ def test_negative_coverage_no_auto_exploration(tmp_path):
         assert not answer['observations'] and s.used['requests']==0
         assert 'absence' in render(answer) and not s.closed
         assert 'missing.exe' in render(answer) and 'Coverage is bounded' in render(answer)
-        assert a.context()['suggestions']==['exploratory','summary']
+        assert set(a.context()['suggestions'])=={'exploratory','summary'}
     finally:s.close()
 
 
@@ -92,7 +92,7 @@ def test_around_service_bounded(tmp_path,kind):
     try:
         first=initial(a);eid=first['observations'][0]['evidence_id']
         answer=a.ask('Nearby activity',structured=intent(kind,eid=eid))
-        assert answer['service']==kind and answer['status'] in ('bounded_context','not_assessable')
+        assert answer['service']==kind and answer['status'] in ('observations_returned','no_observations_returned','search_failed','search_unavailable','not_assessable')
         assert answer['limitations'] and s.used['requests']==0
     finally:s.close()
 
@@ -181,19 +181,21 @@ def test_capacity_preserves_context_without_disclosure(tmp_path,monkeypatch):
     finally:monkeypatch.undo();s.close()
 
 
-def test_retained_assistant_diagnostic_with_mock(tmp_path):
+@pytest.mark.parametrize('bad_first',[False,True])
+def test_retained_assistant_diagnostic_with_mock(tmp_path,bad_first):
     from scripts.diagnose_local_provider import MockEndpoint,wire,fixture_prompt,fixture_tokens
     from scripts.diagnose_assistant import run
     from forensic_assistant.ai.backend import ModelBackend
+    calls=[]
     def respond(body):
+        calls.append(body)
         assert 'tools' not in body
         data=json.loads(body['messages'][1]['content']);q=data['question']
-        if 'Classify' in body['messages'][0]['content']:
+        if 'assistant-intent-v2' in body['messages'][0]['content']:
             if 'appear intended' in q:
-                eid=next(e for e in data['current_evidence'] if e in q)
-                value=intent('interpret_evidence',eid=eid)
-            else:value=intent(value='absent-fixture-6193.exe' if 'absent-fixture' in q else 'reviewer.exe')
-            text=json.dumps(value)
+                value=dict(contract='assistant-intent-v2',intent='interpret_evidence',candidate_ids=[],evidence_ref=data['selected'],clarification=None)
+            else:value=dict(contract='assistant-intent-v2',intent='corroborate_incident',candidate_ids=['C1'],evidence_ref=None,clarification=None)
+            text='invalid classifier syntax' if bad_first and len(calls)==1 else json.dumps(value)
         else:
             assert 'reviewer.exe document' in json.dumps(body['messages'])
             text='Recorded document reference. Intended effects and maliciousness are unresolved.'
@@ -203,8 +205,11 @@ def test_retained_assistant_diagnostic_with_mock(tmp_path):
     with MockEndpoint(respond,tokenizer=True) as server:
         result=run(tmp_path,ModelBackend.local_conversation(server.endpoint,'synthetic'),live_progress=True)
         assert result['outcome']=='COMPLETED',result
-        assert all(result['checks'].values()),result
-        assert result['usage']['requests']==4 and len(server.calls)==4
+        if bad_first:
+            assert not result['checks']['initial_service'] and not result['checks']['corroborated']
+            assert result['checks']['direct_search'] and result['checks']['complete_conversation'] and result['checks']['negative_corroboration']
+        else:assert all(result['checks'].values()),result
+        assert result['usage']['requests']==3 and len(server.calls)==3
         assert (tmp_path/'conversation.txt').exists() and (tmp_path/'progress.txt').exists()
 
 

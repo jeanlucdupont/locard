@@ -11,7 +11,7 @@ from pathlib import Path
 from forensic_assistant.investigation_ai.storage import DirectoryGuard,local_path
 from forensic_assistant.investigation_ai.transcript import digest,CONVERSATION_BYTES,CONVERSATION_EVENTS,validate_evidence_state
 
-VERSION=1
+VERSION=2
 ZERO='0'*64
 def encoded(v):return json.dumps(v,sort_keys=True,ensure_ascii=True,separators=(',',':'),allow_nan=False)
 def signature(v):return hashlib.sha256(encoded(v).encode()).hexdigest()
@@ -83,6 +83,13 @@ CREATE INDEX note_kind_status ON notes(kind,status,event);
 CREATE INDEX note_supersedes ON notes(supersedes);
 CREATE INDEX note_status ON notes(status,event);
 CREATE TABLE populations(id TEXT PRIMARY KEY,event INTEGER NOT NULL REFERENCES events(sequence),metadata TEXT NOT NULL);
+CREATE TABLE assistant_aliases(number INTEGER PRIMARY KEY,eid TEXT NOT NULL UNIQUE REFERENCES evidence(eid));
+CREATE TABLE assistant_findings(eid TEXT NOT NULL, pointer TEXT NOT NULL, digest TEXT NOT NULL, field TEXT NOT NULL,
+ first_event INTEGER NOT NULL REFERENCES events(sequence), last_event INTEGER NOT NULL REFERENCES events(sequence),
+ PRIMARY KEY(eid,pointer,digest));
+CREATE INDEX assistant_finding_order ON assistant_findings(first_event,eid,pointer,digest);
+CREATE TABLE assistant_summary_notes(digest TEXT PRIMARY KEY,kind TEXT NOT NULL,value TEXT NOT NULL,first_event INTEGER NOT NULL REFERENCES events(sequence));
+CREATE INDEX assistant_summary_order ON assistant_summary_notes(kind,first_event,digest);
 '''
 
 
@@ -155,6 +162,17 @@ class Workspace:
             db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',('assistant_context',encoded(d)))
         elif kind=='assistant_answer' and d.get('service')!='summary':
             db.execute('INSERT INTO meta VALUES (?,?)',('assistant_answer:'+str(seq).zfill(12),encoded(d)))
+            for page in d.get('observations',[]):
+                eid=page['evidence_id']
+                for field in page.get('fields',[]):
+                    if field.get('value') is None:continue
+                    field=dict(field)
+                    field.setdefault('basis','deterministic derived field' if field['field'].startswith('/detail/userassist/') else 'retained record field')
+                    raw=encoded(field)
+                    db.execute('INSERT INTO assistant_findings VALUES (?,?,?,?,?,?) ON CONFLICT(eid,pointer,digest) DO UPDATE SET last_event=excluded.last_event',
+                        (eid,field['field'],signature(field),raw,seq,seq))
+            for kind,values in (('limitation',d.get('limitations',[])),('interpretation',[d['interpretation']] if d.get('interpretation') else []),('unresolved',[d['answer_text']] if d.get('status') in ('clarification_required','not_assessable','search_failed') and d.get('answer_text') else [])):
+                for value in values:db.execute('INSERT OR IGNORE INTO assistant_summary_notes VALUES (?,?,?,?)',(signature([kind,value]),kind,encoded(value),seq))
         elif kind=='artifact_availability':
             db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',('artifact_availability',encoded(d)))
         elif kind=='operation_progress':
@@ -200,6 +218,7 @@ class Workspace:
                 if not eid:continue
                 db.execute('INSERT INTO evidence(eid,artifact,first_event,last_event,scope,group_id) VALUES (?,?,?,?,?,?) ON CONFLICT(eid) DO UPDATE SET last_event=excluded.last_event,artifact=coalesce(excluded.artifact,evidence.artifact)',
                     (eid,row.get('artifact'),seq,seq,encoded(value.get('scope',json.loads(self.meta('authorization') or '{}'))),row.get('group_id')))
+                db.execute('INSERT OR IGNORE INTO assistant_aliases(eid) VALUES (?)',(eid,))
                 db.execute('INSERT OR IGNORE INTO action_evidence VALUES (?,?)',(action['id'],eid))
                 for f in [*row.get('fields',[]),*row.get('original_fields',[]),*row.get('previews',[])]:
                     db.execute('INSERT OR IGNORE INTO fields VALUES (?,?,?,?,?,?,?)',(eid,f['field'],seq,int(f in row.get('previews',[])),int(f.get('truncated',False)),int(f.get('redacted',False)),f.get('timestamp_meaning')))
@@ -301,6 +320,34 @@ class Workspace:
             return brief if self.meta('briefing:'+signature(brief)) is not None else None
         except (ValueError,TypeError,RecursionError):return None
 
+    def display_reference(self,eid):
+        row=self.db.execute('SELECT number FROM assistant_aliases WHERE eid=?',(eid,)).fetchone()
+        return 'E'+str(row[0]) if row else None
+
+    def resolve_reference(self,alias):
+        import re
+        if type(alias) is not str or not re.fullmatch(r'E[1-9][0-9]{0,9}',alias):return None
+        row=self.db.execute('SELECT eid FROM assistant_aliases WHERE number=?',(int(alias[1:]),)).fetchone()
+        return row[0] if row else None
+
+    def assistant_summary(self,offset=0):
+        rows=self.db.execute('SELECT eid,field FROM assistant_findings ORDER BY first_event,eid,pointer,digest LIMIT 81 OFFSET ?',(offset,)).fetchall()
+        pages={};used=0;count=0
+        for row in rows[:80]:
+            size=len(row['field'].encode())
+            if used+size>64*1024:break
+            pages.setdefault(row['eid'],[]).append(json.loads(row['field']));used+=size;count+=1
+        notes={};omitted_notes=0
+        for kind in ('limitation','interpretation','unresolved'):
+            notes[kind]=[]
+            for row in self.db.execute('SELECT value FROM assistant_summary_notes WHERE kind=? ORDER BY first_event,digest LIMIT 8',(kind,)):
+                size=len(row[0].encode())
+                if used+size>96*1024:omitted_notes+=1;continue
+                notes[kind].append(json.loads(row[0]));used+=size
+        return dict(observations=[dict(evidence_id=eid,fields=fields) for eid,fields in pages.items()],notes=notes,
+            next_offset=offset+count if len(rows)>count else None,offset=offset,fields_displayed=count,notes_omitted_for_bytes=omitted_notes,
+            limitation='Across-session recorded findings, not an exhaustive case report. At most 80 fields/64 KiB and eight notes of each type per summary. /summary next shows further fields; complete notes remain in the journal.')
+
     def engagement(self):
         """Counts of journaled exposure stages, never claims of model comprehension."""
         db=self.db
@@ -342,7 +389,7 @@ class Workspace:
     def fingerprint(self):
         # Explicit historical validation only, not a per-request context operation.
         h=hashlib.sha256()
-        for table in ('meta','events','actions','evidence','fields','action_evidence','disclosures','field_exposures','verifications','notes','populations'):
+        for table in ('meta','events','actions','evidence','fields','action_evidence','disclosures','field_exposures','verifications','notes','populations','assistant_aliases','assistant_findings','assistant_summary_notes'):
             columns=[r[1] for r in self.db.execute('PRAGMA table_info('+table+')')]
             h.update(table.encode())
             for row in self.db.execute('SELECT * FROM '+table+' ORDER BY '+','.join(columns)):
