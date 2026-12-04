@@ -44,12 +44,17 @@ class Session:
         if scope.get('local') and provider.conversation_binding()!=scope['local']:raise ValueError('LOCAL_PROVIDER_CHANGED')
         check(scope,scope['case'])
         if approve(deepcopy(scope)) is not True:raise ValueError('Investigation not approved')
+        self.authorized_at=time.monotonic()  # Measurement only; existing execution budgets are unchanged.
         require()
         self.started=time.monotonic()
         try:
             self.journal=Transcript(root or scope['case']+'.conversations',dict(engine='conversational-v1',storage_profile='conversation-long-v1',authorization=deepcopy(scope)),private=True)
             self.workspace=Workspace(self.journal.path/'workspace.db',self.journal.id)
             self.event('authorization',scope)
+            if scope['provider']=='openai' and hasattr(provider,'conversation_reasoning_effort'):
+                self.event('provider_configuration',dict(model=provider.model_name,
+                    reasoning_effort=provider.conversation_reasoning_effort,store=False,
+                    transport='LiteLLM Responses bridge when reasoning is explicit or model is GPT-6.2'))
             if scope.get('local'):
                 from .local_context import ContextMeter
                 self.context_meter=ContextMeter(scope['local'],self.journal.id)
@@ -561,6 +566,8 @@ class Session:
         try:
             if self.journal and self.journal.publication['status']!='uncertain':
                 terminal=dict(termination=reason if cleanup else 'CLEANUP_LIMITATION',cleanup_confirmed=cleanup,read_view_confirmed=integrity,
+                    timing=dict(wall_seconds=time.monotonic()-self.authorized_at,inference_seconds=self.inference_seconds,
+                                worker_seconds=self.worker_seconds,persistence_seconds=self.persistence_seconds),
                     usage=self.used,verified_observations=len(self.observations),notes=len(self.notes),
                     limitation='Model prose remains unverified; field-value checks are not semantic proof.')
                 event=dict(sequence=self.journal.count,kind='terminal',data=terminal,previous=self.journal.chain)

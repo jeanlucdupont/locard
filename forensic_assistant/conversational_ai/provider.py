@@ -23,7 +23,13 @@ def byte_size(value,code):
 
 def validate(value):
     if type(value) is not dict:reject('RESPONSE_TYPE_INVALID')
-    if set(value)-{'continuation'}!={'text','tool_calls','finish_reason','usage','cost'}:reject('RESPONSE_FIELDS_INVALID')
+    if set(value)-{'continuation','provider_settings'}!={'text','tool_calls','finish_reason','usage','cost'}:reject('RESPONSE_FIELDS_INVALID')
+    if 'provider_settings' in value:
+        settings=value['provider_settings']
+        if (type(settings) is not dict or set(settings)!={'model','reasoning_effort','transport','store'}
+            or type(settings['model']) is not str or not 1<=len(settings['model'])<=200
+            or settings['reasoning_effort'] not in (None,'low','medium','high','xhigh','max')
+            or settings['transport'] not in ('litellm_chat','litellm_responses') or settings['store'] is not False):reject('PROVIDER_SETTINGS_INVALID')
     if type(value['text']) is not str or byte_size(value['text'],'ASSISTANT_CONTENT_INVALID')>MAX_CONTENT:reject('ASSISTANT_CONTENT_INVALID')
     if type(value['tool_calls']) is not list:reject('TOOL_CALL_STRUCTURE_INVALID')
     if len(value['tool_calls'])>MAX_CALLS:reject('TOOL_CALL_COUNT_EXCEEDED')
@@ -40,7 +46,7 @@ def validate(value):
         if len(raw)>16384:reject('TOOL_CALL_ARGUMENTS_INVALID')
         ids.add(call['id'])
     if bool(ids)!=(value['finish_reason']=='tool_calls'):reject('FINISH_REASON_TOOL_MISMATCH')
-    if type(value['usage']) is not dict or set(value['usage'])-{'prompt_tokens','completion_tokens','total_tokens'} or any(type(v) is not int or not 0<=v<=10000000 for v in value['usage'].values()):reject('USAGE_INVALID')
+    if type(value['usage']) is not dict or set(value['usage'])-{'prompt_tokens','completion_tokens','total_tokens','cached_input_tokens','reasoning_tokens'} or any(type(v) is not int or not 0<=v<=10000000 for v in value['usage'].values()):reject('USAGE_INVALID')
     if value['cost'] is not None:reject('COST_INVALID')
     if 'continuation' in value:restore(assistant_message(value))
     if len(json.dumps(value,ensure_ascii=True).encode())>MAX_RESPONSE:reject('RESPONSE_SIZE_EXCEEDED')
@@ -87,12 +93,17 @@ def generate(request,sdk):
     try:
         if request['provider']!='openai':raise ValueError('Unsupported conversational provider')
         credential=key('openai')
+        effort=request['conversation'].get('reasoning_effort')
+        if effort not in (None,'low','medium','high','xhigh','max'):raise ValueError('Invalid reasoning effort')
+        responses=effort is not None or request['model'].startswith('gpt-6.2-')
         location='transport'
-        result=sdk.completion(model='openai/'+request['model'],custom_llm_provider='openai',api_key=credential,
+        result=sdk.completion(model='openai/'+('responses/' if responses else '')+request['model'],custom_llm_provider='openai',api_key=credential,
             messages=[restore(m) for m in request['messages']],
             **(dict(tools=request['conversation']['tools'],tool_choice=request['conversation'].get('tool_choice','auto')) if request['conversation']['tools'] else {}),
             stream=False,max_completion_tokens=request['conversation']['output_tokens'],
-            timeout=request['timeout'],num_retries=0,drop_params=False)
+            timeout=request['timeout'],num_retries=0,drop_params=False,store=False,
+            **({'allowed_openai_params':['tool_choice'], 'include':['reasoning.encrypted_content']} if responses else {}),
+            **({'reasoning_effort':effort} if effort is not None else {}))
         location='extraction'
         try:choice=result.choices[0];message=choice.message;finish=choice.finish_reason
         except (AttributeError,IndexError,TypeError):reject('RESPONSE_TYPE_INVALID')
@@ -121,6 +132,12 @@ def generate(request,sdk):
         location='validation'
         value=dict(text=message.content if message.content is not None else '',tool_calls=calls,finish_reason=finish,
             usage={k:getattr(usage,k) for k in ('prompt_tokens','completion_tokens','total_tokens') if type(getattr(usage,k,None)) is int},cost=None)
+        for details,field,target in [('prompt_tokens_details','cached_tokens','cached_input_tokens'),('completion_tokens_details','reasoning_tokens','reasoning_tokens')]:
+            part=getattr(usage,details,None)
+            amount=part.get(field) if isinstance(part,dict) else getattr(part,field,None)
+            if type(amount) is int:value['usage'][target]=amount
+        value['provider_settings']=dict(model=request['model'],reasoning_effort=effort,
+            transport='litellm_responses' if responses else 'litellm_chat',store=False)
         # Preserve exact argument serialization and reasoning/phase/order fields:
         # LiteLLM's replay checksum binds these, not just parsed tool arguments.
         if getattr(message,'provider_specific_fields',None) or getattr(message,'reasoning_items',None) or getattr(message,'phase',None):

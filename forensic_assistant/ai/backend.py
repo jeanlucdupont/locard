@@ -82,6 +82,13 @@ class ModelBackend:
         self._worker = False
         self._compatibility = None
         self._request_started = False
+        # Process-local baseline option; never a credential or persisted preference.
+        self.conversation_reasoning_effort = None
+        if self.provider_name == 'openai':
+            effort = os.environ.get('LOCARD_OPENAI_REASONING_EFFORT', '').strip()
+            if effort and effort not in ('low', 'medium', 'high', 'xhigh', 'max'):
+                raise ValueError('Invalid LOCARD_OPENAI_REASONING_EFFORT')
+            self.conversation_reasoning_effort = effort or None
 
     def identify(self):
         return dict(provider=self.provider_name, model=redact(self.model_name),
@@ -294,7 +301,8 @@ class ModelBackend:
             except ValueError: raise ProviderFailure('missing_credential','configuration') from None
             location='dispatch'
             result=self._cloud_request(messages,None,timeout=timeout,
-                conversation=dict(tools=tools,output_tokens=output_tokens,tool_choice=tool_choice))
+                conversation=dict(tools=tools,output_tokens=output_tokens,tool_choice=tool_choice,
+                                  reasoning_effort=self.conversation_reasoning_effort))
             location='validation';validate(result)
             metadata['conversation'].update(detail(location,finish=result['finish_reason']))
             metadata['conversation'].update(result['usage'])

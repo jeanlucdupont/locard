@@ -334,3 +334,5 @@ report-bundles/
 
 !docs/LOCARD_6_195_INTENT_ROUTING_AND_CONTEXT_PROTECTION.md
 !/scripts/diagnose_assistant_intents.py
+!/scripts/investigation_baseline_metrics.py
+!docs/LOCARD_6_196_OPENAI_BASELINE.md
