@@ -200,7 +200,15 @@ def load(root, investigation_id):
         if file.is_symlink() or file.resolve().parent != path.resolve():
             raise ValueError('Transcript file redirection rejected')
         with file.open('rb') as stream:
-            raw = stream.read(limit + 1)
+            # Read in modest chunks: a small journal must not request a 256 MiB
+            # allocation merely because the format permits a large transcript.
+            chunks=[];size=0
+            while True:
+                chunk=stream.read(min(65536,limit+1-size))
+                if not chunk:break
+                chunks.append(chunk);size+=len(chunk)
+                if size>limit:raise ValueError('Transcript exceeds size limit')
+            raw=b''.join(chunks)
         if len(raw) > limit:
             raise ValueError('Transcript exceeds size limit')
         return raw

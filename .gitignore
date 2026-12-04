@@ -336,3 +336,6 @@ report-bundles/
 !/scripts/diagnose_assistant_intents.py
 !/scripts/investigation_baseline_metrics.py
 !docs/LOCARD_6_196_OPENAI_BASELINE.md
+
+!docs/LOCARD_6_197_RESOURCE_MANAGEMENT_AND_MODEL_FAIRNESS.md
+!scripts/diagnose_resource_fairness.py

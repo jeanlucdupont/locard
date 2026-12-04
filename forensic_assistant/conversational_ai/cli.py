@@ -48,7 +48,7 @@ def _run(args,read=None,write=None,provider=None):
     if provider.provider_name not in ('openai','local'):raise ValueError('Conversational provider unsupported; no automatic fallback.')
     assistant_mode=getattr(args,'mode','exploratory')=='assistant'
     if assistant_mode and (getattr(args,'preliminary',None) or getattr(args,'indicator',None)):raise ValueError('Assistant intake uses the narrative; preliminary/indicator flags belong to exploratory mode')
-    write('Locard — Interactive forensic assistant' if assistant_mode else 'Locard Conversational Investigator')
+    write('Locard â€” Interactive forensic assistant' if assistant_mode else 'Locard Conversational Investigator')
     write('Provider: '+safe_span_text(provider.provider_name)+' | Model: '+safe_span_text(provider.model_name))
     sources=args.source or [read('Approved source ID: ').strip()]
     start=args.start or read('Approved start (UTC/offset ISO timestamp): ').strip()
@@ -83,7 +83,7 @@ def _run(args,read=None,write=None,provider=None):
                 label={'discovery started':'Searching retained evidence...', 'discover_security_signals':'Searching retained security events...', 'discover_execution_behaviors':'Examining recorded process activity...', 'activity_overview':'Reviewing retained activity...', 'briefing preparation':'Preparing preliminary findings...'}
                 if event['phase'] in label:write(label[event['phase']])
             else:write('Preliminary investigation: '+safe_span_text(event['phase'])+''.join(' '+k+'='+str(event[k]) for k in ('candidates','evaluated','original_records','fields') if type(event.get(k)) is int))
-        elif event['kind']=='interpretation':write('AI interpretation — unverified\n'+safe_span_text(event['text']))
+        elif event['kind']=='interpretation':write('AI interpretation â€” unverified\n'+safe_span_text(event['text']))
         elif event['kind']=='activity':write(safe_span_text(event['text']))
         elif event['kind']=='progress':
             state=event['status'];elapsed=event['elapsed_seconds'];operation=safe_span_text(event['operation'])
@@ -114,7 +114,8 @@ def _run(args,read=None,write=None,provider=None):
     if assistant_mode:write('Controls: /more, /select E#, /original [next] (full fields), /details (last result), /actions, /summary [next], /status, /exit.')
     try:
         while True:
-            if question in ('/exit','/cancel'):break
+            if question in ('/exit','/cancel'):
+                session.event('analyst_session_end',dict(command=question));break
             if question=='/summary' and not assistant_mode:question='Give an interim assessment distinguishing verified observations, interpretations, hypotheses, unknowns and coverage limitations.'
             if question=='/status':write(status_text(session.status()))
             elif question:

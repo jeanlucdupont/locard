@@ -134,7 +134,8 @@ class Session:
     def pause(self,reason,**details):
         self.used['analyst_required_pauses']+=1
         self.paused=reason
-        try:self.event('paused',dict(reason=reason,usage=self.usage(),**details))
+        from .resources import attribution
+        try:self.event('paused',dict(reason=reason,attribution=attribution(reason,details),usage=self.usage(),**details))
         except BaseException:
             self.close('PAUSE_AUDIT_FAILED');raise
         self.emit(dict(kind='paused',reason=reason))
@@ -159,17 +160,24 @@ class Session:
         self._context_item_count=sum(len(v.get('items',[])) for v in context.values() if isinstance(v,dict))
         if scope.get('local'):return self.local_messages(system,context)
         prefix=[system,dict(role='user',content='LOCAL NOTEBOOK CONTEXT (UNTRUSTED DATA): '+encoded(context))]
-        untrimmed_bytes=len(encoded({'messages':[*prefix,*[m for b in self.turns for m in b]],'tools':self.catalog()}).encode())
-        selected=[]
+        from .cloud_context import build
         first=self.turns[0] if self.turns else []
-        for block in reversed(self.turns[1:]):
-            candidate=[*prefix,*first,*block,*[m for b in selected for m in b]]
-            if len(encoded({'messages':candidate,'tools':self.catalog()}).encode())>capacity:break
-            selected.insert(0,block)
-        messages=[*prefix,*first,*[m for b in selected for m in b]]
-        if len(self.turns)>1 and (not selected or selected[-1]!=self.turns[-1]):raise Paused('CONTEXT_CAPACITY')
-        if len(encoded({'messages':messages,'tools':self.catalog()}).encode())>capacity:raise Paused('CONTEXT_CAPACITY')
-        omitted=len(self.turns)-len(selected)-bool(first)
+        messages,selected,measurement=build(scope['model'],scope['limits'],prefix,first,self.turns[1:],self.catalog())
+        self.last_capacity=measurement
+        self.event('context_candidate',measurement)
+        if not measurement['fits']:
+            self.event('context_capacity',measurement)
+            self.emit(dict(kind='activity',text='Application context admission paused: '+measurement['reason']+' / '+measurement['blocking_component']+'. Original results remain recoverable in the notebook.'))
+            raise Paused('CONTEXT_CAPACITY')
+        omitted=measurement['history_omitted']
+        untrimmed_bytes=measurement['untrimmed_request_bytes']
+        if measurement['result_reductions']:
+            self.event('context_result_reduction',measurement)
+            for message in messages:
+                if message.get('role')!='tool':continue
+                value=json.loads(message['content'])
+                if isinstance(value,dict) and value.get('presentation')=='omitted_original_result':
+                    self.tool_payloads[(message['tool_call_id'],message['content'])]=(len(message['content'].encode()),{r['evidence_id'] for r in value['records']},'reference_projection')
         self.compacted+=omitted
         if omitted:
             self.used['context_consolidations']+=1
@@ -300,7 +308,7 @@ class Session:
                 from .resources import request_capacity
                 _,output_tokens,_=request_capacity(self.scope['model'],limits,self.scope.get('local'))
                 request_size=len(encoded(dict(messages=wire_messages,tools=self.catalog())).encode())
-                if limits['tokens'] is not None and self.used['tokens']+(self.last_capacity['input_tokens'] if self.last_capacity and self.last_capacity['method']=='template_tokenizer' else request_size)+output_tokens>limits['tokens']:raise Paused('TOKEN_RESERVATION')
+                if limits['tokens'] is not None and self.used['tokens']+(self.last_capacity['input_tokens']+self.last_capacity.get('uncertainty_tokens',0) if self.last_capacity and self.last_capacity['method'] in ('template_tokenizer','offline_o200k_approximation','conservative_utf8_byte_token_fallback') else request_size)+output_tokens>limits['tokens']:raise Paused('TOKEN_RESERVATION')
                 # Charge and persist BEFORE entry: exposure may occur even if no reply.
                 if self.scope.get('local'):request_size=self.last_capacity['request_bytes']
                 self.used['requests']+=1;self.used['disclosure_bytes']+=size
@@ -343,6 +351,9 @@ class Session:
                     raise ValueError('PROVIDER_CONTINUATION_REDACTED')
                 response=sanitized
                 self.event('provider_response',response)
+                if not self.scope.get('local') and self.last_capacity:
+                    from .resources import usage_comparison
+                    self.event('cloud_context_usage',usage_comparison(self.last_capacity,response['usage']))
                 if self.scope.get('local'):
                     parity=self.context_meter.observe(self.last_capacity,response['usage'])
                     self.event('local_context_parity',parity)
@@ -468,6 +479,8 @@ class Session:
                                 self.suspended=True;pause_reason='READ_VIEW_UNAVAILABLE'
                                 diagnostic['cleanup_confirmed']=getattr(exc,'cleanup',None)
                             if code=='ANALYST_CANCELLED':pause_reason='ANALYST_CANCELLED' if healthy else 'READ_VIEW_UNAVAILABLE'
+                        from .resources import attribution
+                        diagnostic['attribution']=attribution('TOOL_FAILURE',diagnostic)
                         self.event('tool_failure',diagnostic)
                         record('diagnostic',dict(component='conversation',**{k:v for k,v in diagnostic.items() if k!='attempted_arguments'}),required=True)
                         self.emit(dict(kind='tool_failure',**{k:v for k,v in diagnostic.items() if k!='attempted_arguments'}))
@@ -568,7 +581,7 @@ class Session:
                 terminal=dict(termination=reason if cleanup else 'CLEANUP_LIMITATION',cleanup_confirmed=cleanup,read_view_confirmed=integrity,
                     timing=dict(wall_seconds=time.monotonic()-self.authorized_at,inference_seconds=self.inference_seconds,
                                 worker_seconds=self.worker_seconds,persistence_seconds=self.persistence_seconds),
-                    usage=self.used,verified_observations=len(self.observations),notes=len(self.notes),
+                    usage=self.usage(),verified_observations=len(self.observations),notes=len(self.notes),
                     limitation='Model prose remains unverified; field-value checks are not semantic proof.')
                 event=dict(sequence=self.journal.count,kind='terminal',data=terminal,previous=self.journal.chain)
                 event['hash']=digest(event)

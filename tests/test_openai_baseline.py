@@ -18,7 +18,8 @@ def test_explicit_reasoning_and_usage(monkeypatch):
                 prompt_tokens_details=N(cached_tokens=40),completion_tokens_details=N(reasoning_tokens=12))
             return result
     result=provider.generate(req,SDK())
-    assert result['usage']['cached_input_tokens']==40 and result['usage']['reasoning_tokens']==12
+    assert result['usage']['cached_input_tokens']==40
+    assert result['usage'].get('reasoning_tokens')==12
     assert result['provider_settings']==dict(model='gpt-6.2-sol',reasoning_effort='high',transport='litellm_responses',store=False)
     assert 'synthetic-secret' not in json.dumps(result)
 
@@ -37,7 +38,8 @@ def test_process_local_effort_and_propagation(monkeypatch):
     with pytest.raises(ValueError,match='LOCARD_OPENAI'):backend.ModelBackend(config=config)
     assert backend.ModelBackend(config=settings.defaults()).provider_name=='local'
 
-def test_real_litellm_responses_wire_without_network(monkeypatch):
+@pytest.mark.parametrize('reasoning',[None,0,12])
+def test_real_litellm_responses_wire_without_network(monkeypatch,reasoning):
     monkeypatch.setenv('LITELLM_LOCAL_MODEL_COST_MAP','True');monkeypatch.setenv('LITELLM_TELEMETRY','False')
     monkeypatch.setenv('PYTHON_DOTENV_DISABLED','1');monkeypatch.setattr(settings,'key',lambda _: 'synthetic')
     def forbidden(*a,**k):
@@ -66,7 +68,7 @@ def test_real_litellm_responses_wire_without_network(monkeypatch):
             output=[dict(type='message',id='msg_synthetic',role='assistant',status='completed',content=[dict(type='output_text',text='Synthetic baseline answer',annotations=[])])]
         return httpx.Response(200,request=req,json=dict(id='resp_synthetic',object='response',created_at=0,status='completed',
             model='gpt-6.2-sol',output=output,
-            usage=dict(input_tokens=100,output_tokens=20,total_tokens=120,input_tokens_details=dict(cached_tokens=40),output_tokens_details=dict(reasoning_tokens=12))))
+            usage=dict(input_tokens=100,output_tokens=20,total_tokens=120,input_tokens_details=dict(cached_tokens=40),**({'output_tokens_details':dict(reasoning_tokens=reasoning)} if reasoning is not None else {}))))
     monkeypatch.setattr(httpx.Client,'send',lambda self,request,**kw:respond(request))
     client=openai.OpenAI(api_key='synthetic',http_client=httpx.Client(transport=httpx.MockTransport(respond)))
     class SDK:
@@ -79,7 +81,8 @@ def test_real_litellm_responses_wire_without_network(monkeypatch):
         result=provider.generate(req,SDK())
     finally:client.close()
     assert len(seen)==2 and result['text']=='Synthetic baseline answer'
-    assert result['usage']['cached_input_tokens']==40 and result['usage']['reasoning_tokens']==12
+    assert result['usage']['cached_input_tokens']==40
+    assert result['usage'].get('reasoning_tokens')==reasoning
 
 def test_metrics_no_provider_or_case_access(monkeypatch):
     from scripts import investigation_baseline_metrics as metrics

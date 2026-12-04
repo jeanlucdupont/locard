@@ -7,11 +7,34 @@ from forensic_assistant.conversational_ai.workspace import events
 SEARCHES={'search_evidence','timeline','around','discover_security_signals','discover_execution_behaviors','activity_overview'}
 
 def summarize(path,rates=None):
+    return summarize_events(events(path),rates)
+
+def summarize_events(stream,rates=None):
     totals={k:0 for k in ('prompt_tokens','cached_input_tokens','completion_tokens','reasoning_tokens')}
     missing={k:0 for k in totals};attempts=responses=searches=failed=incomplete=inspections=0
     search_seconds=0.;missing_search_timing=0;terminal={};configuration={};conclusions=[];scope={};last_answer=None
-    for event in events(path):
+    execution=None;last_pause=None;last_failure=None;final_response=False;assessment=False;last_turn=None
+    capacities=[];reconciliations=[];origins={};reasoning_states={'adapter_reported_zero':0,'adapter_reported_positive':0,'missing':0}
+    consolidations=reductions=0;failures=[];analyst_exit=None
+    for event in stream:
         kind=event['kind'];data=event['data']
+        if kind=='analyst_session_end':analyst_exit=data.get('command')
+        if kind=='analyst_message':execution='started';last_turn=event.get('sequence');final_response=False;assessment=False
+        if kind=='paused':execution='paused';last_pause=data
+        if kind=='failure':execution='failed';last_failure=data
+        if kind in ('tool_failure','failure','paused'):failures.append(dict(kind=kind,sequence=event.get('sequence'),**data))
+        if kind=='turn_complete':execution='answer_returned_not_forensic_completion'
+        if kind=='completion_assessment':assessment=True
+        if kind=='context_consolidation':consolidations+=1
+        if kind=='context_result_reduction':reductions+=1
+        if kind in ('context_candidate','context_capacity'):capacities.append(dict(sequence=event.get('sequence'),kind=kind,**data))
+        if kind=='cloud_context_usage':reconciliations.append(data)
+        if kind=='tool_attempt':
+            origin=data.get('origin','model_selected');origins[origin]=origins.get(origin,0)+1
+        if kind=='provider_response':
+            if data.get('finish_reason')=='stop':final_response=True
+            reasoning=data.get('usage',{}).get('reasoning_tokens')
+            reasoning_states['missing' if type(reasoning) is not int else 'adapter_reported_zero' if reasoning==0 else 'adapter_reported_positive']+=1
         if kind=='authorization':scope={k:data[k] for k in ('provider','model','source_ids','start','end')}
         if kind=='provider_configuration':configuration=data
         if kind=='provider_attempt':attempts+=1
@@ -38,7 +61,15 @@ def summarize(path,rates=None):
     estimate=None
     if rates and responses and not any(missing[k] for k in ('prompt_tokens','cached_input_tokens','completion_tokens')) and totals['cached_input_tokens']<=totals['prompt_tokens']:
         estimate=((totals['prompt_tokens']-totals['cached_input_tokens'])*rates[0]+totals['cached_input_tokens']*rates[1]+totals['completion_tokens']*rates[2])/1_000_000
-    return dict(scope=scope,provider_configuration=configuration,model_attempts=attempts,provider_responses=responses,
+    return dict(investigation_outcome=dict(last_execution=execution,last_turn_sequence=last_turn,
+        most_recent_pause=last_pause,most_recent_failure=last_failure,final_model_response_in_last_turn=final_response if last_turn is not None else None,
+        assessment_in_last_turn=assessment if last_turn is not None else None,
+        investigator_ended_session=True if analyst_exit in ('/exit','/cancel') else None,analyst_exit_command=analyst_exit,normal_session_close=terminal.get('termination')=='COMPLETED' if terminal else None,
+        terminal_session_status=terminal.get('termination'),forensic_completion='not established by operational telemetry',
+        known_incomplete=execution in ('paused','failed','started') if execution is not None else None),
+        failure_diagnostics=failures,capacity_decisions=capacities,estimated_vs_reported=reconciliations,operation_origins=origins,
+        reasoning_usage_states=reasoning_states,context_consolidations=consolidations,result_reductions=reductions,
+        evidence_accounting={k:terminal.get('usage',{}).get(k) for k in ('records_retrieved','records_disclosed','evidence_bytes','workspace_items_projected')},scope=scope,provider_configuration=configuration,model_attempts=attempts,provider_responses=responses,
         usage_reported=totals,usage_missing_response_counts=missing,attempts_without_response=attempts-responses,
         timing=terminal.get('timing'),active_seconds=terminal.get('usage',{}).get('active_seconds'),
         evidence_search_seconds_reported=search_seconds,searches_missing_duration=missing_search_timing,

@@ -163,7 +163,9 @@ def test_model_bounds_offline(monkeypatch):
     from forensic_assistant.conversational_ai import resources
     monkeypatch.setattr(resources,'model_capacity',lambda _: (16384,1024,'synthetic small model'))
     size,output,_=resources.request_capacity('model',DEFAULTS)
-    assert output==1024 and size==16384-1024-2048
+    assert output==1024 and size==DEFAULTS['request_bytes']
+    result=resources.cloud_measure('model',DEFAULTS,[dict(role='user',content='x'*16000)],[])
+    assert not result['fits'] and result['reason']=='model_tokens'
 
 def test_over_300_real_records_and_reference_retention(tmp_path):
     from forensic_assistant.conversational_ai.contracts import FAMILIES

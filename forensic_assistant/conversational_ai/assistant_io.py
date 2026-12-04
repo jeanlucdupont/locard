@@ -68,8 +68,13 @@ def infer(session,phase,instructions,data,pages=()):
             session.last_capacity=measurement;session.used['measurement_seconds']+=measurement['measurement_seconds']
             session.event('context_candidate',measurement);size=measurement['request_bytes']
             if not measurement['fits']:raise Paused('CONTEXT_CAPACITY')
-        elif size>limits['request_bytes']:raise Paused('CONTEXT_CAPACITY')
-        input_reserve=measurement['input_tokens'] if measurement and measurement['method']=='template_tokenizer' else size
+        else:
+            from .resources import cloud_measure
+            measurement=cloud_measure(session.scope['model'],limits,messages,[])
+            session.last_capacity=measurement;session.event('context_candidate',measurement)
+            if not measurement['fits']:
+                session.event('context_capacity',measurement);raise Paused('CONTEXT_CAPACITY')
+        input_reserve=measurement['input_tokens']+measurement.get('uncertainty_tokens',0) if measurement and measurement['method'] in ('template_tokenizer','offline_o200k_approximation','conservative_utf8_byte_token_fallback') else size
         if limits['tokens'] is not None and session.used['tokens']+input_reserve+output>limits['tokens']:raise Paused('TOKEN_RESERVATION')
         content_size=len(encoded(messages).encode())
         if limits['disclosure_bytes'] is not None and session.used['disclosure_bytes']+content_size>limits['disclosure_bytes']:raise Paused('DISCLOSURE_LIMIT')
@@ -83,7 +88,10 @@ def infer(session,phase,instructions,data,pages=()):
             response=validate(session.provider.converse(messages,[],timeout=min(session.remaining(),limits['provider_seconds']),output_tokens=output,tool_choice='none'))
         session.account_usage(response['usage']);accounted=True
         session.event('provider_response',json.loads(redact(encoded(response))))
-        if measurement:session.event('local_context_parity',session.context_meter.observe(measurement,response['usage']))
+        if measurement and session.context_meter:session.event('local_context_parity',session.context_meter.observe(measurement,response['usage']))
+        elif measurement:
+            from .resources import usage_comparison
+            session.event('cloud_context_usage',usage_comparison(measurement,response['usage']))
         if response['tool_calls']:raise ValueError('Assistant response cannot invoke tools')
         return redact(response['text'])
     except BaseException:
