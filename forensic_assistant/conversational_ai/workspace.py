@@ -11,7 +11,7 @@ from pathlib import Path
 from forensic_assistant.investigation_ai.storage import DirectoryGuard,local_path
 from forensic_assistant.investigation_ai.transcript import digest,CONVERSATION_BYTES,CONVERSATION_EVENTS,validate_evidence_state
 
-VERSION=3
+VERSION=4
 ZERO='0'*64
 def encoded(v):return json.dumps(v,sort_keys=True,ensure_ascii=True,separators=(',',':'),allow_nan=False)
 def signature(v):return hashlib.sha256(encoded(v).encode()).hexdigest()
@@ -28,17 +28,20 @@ def events(path):
         manifest=json.loads(raw)
         if manifest.get('engine')!='conversational-v1' or manifest.get('format')!=1 or manifest.get('investigation_id')!=path.name:
             raise ValueError('WORKSPACE_JOURNAL_BINDING')
+        from .envelope import event_limit
+        maximum=event_limit(manifest,'provider_attempt')
         chain=ZERO;count=size=0
         with local_path(path/'events.jsonl').open('rb') as stream:
             while True:
-                line=stream.readline(600*1024+1)
+                line=stream.readline(maximum+1)
                 if not line:break
                 size+=len(line)
-                if len(line)>600*1024 or size>CONVERSATION_BYTES or count>=CONVERSATION_EVENTS or not line.endswith(b'\n'):
+                if len(line)>maximum or size>CONVERSATION_BYTES or count>=CONVERSATION_EVENTS or not line.endswith(b'\n'):
                     raise ValueError('WORKSPACE_JOURNAL_LIMIT')
                 e=json.loads(line)
                 if set(e)!={'sequence','kind','data','previous','hash'} or e['sequence']!=count or e['previous']!=chain:
                     raise ValueError('WORKSPACE_JOURNAL_CHAIN')
+                if len(line)>event_limit(manifest,e['kind']):raise ValueError('WORKSPACE_EVENT_LIMIT')
                 if digest({k:v for k,v in e.items() if k!='hash'})!=e['hash']:raise ValueError('WORKSPACE_JOURNAL_HASH')
                 if e['kind']=='authorization' and e['data']!=manifest.get('authorization'):raise ValueError('WORKSPACE_MANIFEST_AUTHORIZATION')
                 chain=e['hash'];count+=1
@@ -111,7 +114,8 @@ class Workspace:
             self.db.execute('PRAGMA journal_mode=DELETE');self.db.execute('PRAGMA synchronous=FULL')
             self.db.execute('PRAGMA temp_store=MEMORY');self.db.execute('PRAGMA cache_size=-4096')
             self.db.enable_load_extension(False)
-            self.db.executescript(SCHEMA);self.db.execute('PRAGMA user_version='+str(VERSION))
+            from .investigative_state import SCHEMA as STATE_SCHEMA
+            self.db.executescript(SCHEMA+STATE_SCHEMA);self.db.execute('PRAGMA user_version='+str(VERSION))
             self.db.executemany('INSERT INTO meta VALUES (?,?)',[('session',session_id),('chain',ZERO),('next','0')]);self.db.commit()
             self.fts5_available=any('ENABLE_FTS5' in row[0] for row in self.db.execute('PRAGMA compile_options'))
         except BaseException:self.close();raise
@@ -141,6 +145,8 @@ class Workspace:
         with self.db:
             self.db.execute('INSERT INTO events VALUES (?,?,?)',(seq,event['hash'],event['kind']))
             self._project(event)
+            from .investigative_state import project_event
+            project_event(self,event)
             self.db.execute("UPDATE meta SET value=? WHERE key='chain'",(event['hash'],))
             self.db.execute("UPDATE meta SET value=? WHERE key='next'",(str(seq+1),))
 
@@ -283,9 +289,9 @@ class Workspace:
         self.guard_files()
         if kind=='state':return dict(contract='investigative-memory-v1',counts={t:self.db.execute('SELECT count(*) FROM '+t).fetchone()[0] for t in ('evidence','fields','actions','verifications','notes','populations')},
             next_event=int(self.meta('next')),fts5_available=self.fts5_available,limitation='Journal-derived history, not evidence authority or permission to resume. Query pages; show_evidence rehydrates originals.')
-        tables={'evidence':('evidence','last_event'),'fields':('fields','event'),'actions':('actions','sequence'),'notes':('notes','event'),'verified':('verifications','event'),'populations':('populations','event')}
+        tables={'evidence':('evidence','last_event'),'fields':('fields','event'),'actions':('actions','sequence'),'notes':('notes','event'),'verified':('retained_values','origin'),'populations':('populations','event')}
         if kind not in tables:raise ValueError('UNKNOWN_MEMORY_KIND')
-        table,order=tables[kind];where=[];args=[]
+        table,order=tables[kind];where=['verified IS NOT NULL'] if kind=='verified' else [];args=[]
         if evidence_id:
             if not self.db.execute('SELECT 1 FROM evidence WHERE eid=?',(evidence_id,)).fetchone():raise ValueError('UNKNOWN_WORKSPACE_EVIDENCE')
             if kind not in ('evidence','fields','verified'):raise ValueError('MEMORY_FILTER_MISMATCH')
@@ -301,12 +307,13 @@ class Workspace:
         rows=[dict(r) for r in self.db.execute('SELECT * FROM '+table+clause+' ORDER BY '+order+',rowid LIMIT ? OFFSET ?',(*args,limit+1,offset))]
         more=len(rows)>limit;rows=rows[:limit]
         for r in rows:
+            if kind=='verified':r.update(value=json.loads(r['value']),descriptor=json.loads(r['descriptor']),classification='historical_verified_value_not_fresh_inspection')
             if kind=='fields':r['disclosure']='possibly_exposed' if self.db.execute('SELECT 1 FROM field_exposures WHERE eid=? AND pointer=? AND origin=? LIMIT 1',(r['eid'],r['pointer'],r['event'])).fetchone() else 'retrieved_only'
             if 'scope' in r:r['scope']='Session authorization; see original disclosure event'
             if 'text' in r and len(r['text'].encode())>2000:r['text']=r['text'].encode()[:2000].decode('utf-8','ignore');r['text_truncated']=True
             if kind=='notes':r['unverified']=True;r['superseded']=bool(self.db.execute('SELECT 1 FROM notes WHERE supersedes=?',(r['id'],)).fetchone())
         result=dict(contract='investigative-memory-v1',kind=kind,items=rows,next_offset=offset+len(rows) if more else None,complete=not more and offset==0,
-            workspace_evidence_ids=sorted({r['eid'] for r in rows if 'eid' in r}),limitation='Historical references are not current original values; show_evidence then verify_observation. Model and analyst text is untrusted, not forensic findings.')
+            workspace_evidence_ids=sorted({r['eid'] for r in rows if 'eid' in r}),limitation='Historical verified values retain original provenance, not fresh inspection or new verification authority. Other memory references require original rehydration. Model and analyst text is untrusted.')
         while len(encoded(result).encode())>byte_limit and rows:
             rows.pop();result.update(next_offset=offset+len(rows),complete=False,workspace_evidence_ids=sorted({r['eid'] for r in rows if 'eid' in r}))
         if not rows and more:raise ValueError('MEMORY_ITEM_CAPACITY')
@@ -395,7 +402,7 @@ class Workspace:
     def fingerprint(self):
         # Explicit historical validation only, not a per-request context operation.
         h=hashlib.sha256()
-        for table in ('meta','events','actions','evidence','fields','action_evidence','disclosures','field_exposures','verifications','notes','populations','assistant_search_pages','assistant_search_seen','assistant_aliases','assistant_findings','assistant_summary_notes'):
+        for table in ('meta','events','actions','evidence','fields','action_evidence','disclosures','field_exposures','verifications','notes','populations','assistant_search_pages','assistant_search_seen','assistant_aliases','assistant_findings','assistant_summary_notes','retained_values','retained_origins','retained_actions','event_locations'):
             columns=[r[1] for r in self.db.execute('PRAGMA table_info('+table+')')]
             h.update(table.encode())
             for row in self.db.execute('SELECT * FROM '+table+' ORDER BY '+','.join(columns)):

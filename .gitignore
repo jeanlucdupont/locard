@@ -339,3 +339,8 @@ report-bundles/
 
 !docs/LOCARD_6_197_RESOURCE_MANAGEMENT_AND_MODEL_FAIRNESS.md
 !scripts/diagnose_resource_fairness.py
+
+!scripts/analyze_investigation_continuity.py
+!scripts/setup_offline_tokenizer.py
+!scripts/diagnose_memory_continuity.py
+!docs/LOCARD_6_198_INVESTIGATIVE_MEMORY_AND_CONTEXT.md

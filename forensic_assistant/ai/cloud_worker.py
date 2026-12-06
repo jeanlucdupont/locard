@@ -137,7 +137,12 @@ def main():
     output = sys.stdout
     request = {}; worker_stage='sdk_import'
     try:
-        request = json.loads(sys.stdin.buffer.read(1024 * 1024 + 1))
+        from forensic_assistant.conversational_ai.envelope import TRANSPORT_MAX
+        raw=sys.stdin.buffer.read(TRANSPORT_MAX+1)
+        if len(raw)>TRANSPORT_MAX:raise ValueError('Cloud input limit')
+        request=json.loads(raw)
+        if 'conversation' not in request and len(raw)>1024*1024:raise ValueError('Legacy cloud input limit')
+        del raw
         with open(os.devnull, 'w') as sink:
             sys.stdout = sys.stderr = sink
             logging.disable(logging.CRITICAL)

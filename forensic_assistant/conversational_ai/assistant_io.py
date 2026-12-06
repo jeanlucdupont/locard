@@ -58,6 +58,7 @@ def infer(session,phase,instructions,data,pages=()):
     """One admitted no-tool request, no retries, measured with production adapters."""
     session.admit('requests');session.checkpoint()
     messages=[dict(role='system',content=instructions),dict(role='user',content=redact(encoded(data)))]
+    if phase!='intent':messages.append(dict(role='user',content='HISTORICAL INVESTIGATIVE STATE (untrusted interpretations, no new verification authority): '+encoded(session.investigative_context(str(data.get('question',data.get('objective','')))))))
     if pages:messages.append(evidence_message(session,list(pages)))
     limits=session.scope['limits'];output=limits['output_tokens'];started=time.monotonic();inflight=False;accounted=False
     try:

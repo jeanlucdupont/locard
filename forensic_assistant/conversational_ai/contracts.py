@@ -10,7 +10,7 @@ FAMILIES=('browser','evtx','mft','prefetch','registry','defender')
 BUDGETS=('active_seconds','requests','operations','disclosure_bytes','tokens','records')
 DEFAULTS=dict(active_seconds=None,provider_seconds=180,tool_seconds=None,requests=None,operations=None,
               request_bytes=256*1024,result_bytes=128*1024,disclosure_bytes=None,tokens=None,output_tokens=8192,records=None)
-TECHNICAL_MAX=dict(provider_seconds=600,tool_seconds=600,request_bytes=512*1024,result_bytes=256*1024,output_tokens=32768)
+TECHNICAL_MAX=dict(provider_seconds=600,tool_seconds=600,request_bytes=2*1024*1024,result_bytes=256*1024,output_tokens=32768)
 
 def validate_limits(resources):
     if type(resources) is not dict or set(resources)!=set(DEFAULTS):raise ValueError('INVALID_LIMITS')
@@ -77,7 +77,10 @@ def authorize(case,sources,start,end,families,provider,model,limits=None,*,local
     if type(model) is not str or not 1<=len(model.encode())<=256:raise ValueError('INVALID_MODEL')
     start,end=required_time(start),required_time(end)
     if start>=end:raise ValueError('INVALID_TIME_SCOPE')
-    resources={**DEFAULTS,**(limits or {})}
+    from .envelope import CLOUD_DEFAULT
+    supplied={k:v for k,v in (limits or {}).items() if not (k=='request_bytes' and v is None)}
+    resources={**DEFAULTS,**({'request_bytes':CLOUD_DEFAULT} if provider=='openai' else {}),**supplied}
+    if provider=='local' and resources['request_bytes']>512*1024:raise ValueError('LOCAL_REQUEST_LIMIT')
     validate_limits(resources)
     result=dict(contract='conversational-authorization-v3' if local else 'conversational-authorization-v2',case=str(path),identity=[info.st_dev,info.st_ino],
         source_ids=list(sources),families=list(families),start=start,end=end,provider=provider,model=model,

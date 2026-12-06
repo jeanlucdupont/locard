@@ -53,7 +53,7 @@ def diagnostic(directory,capacity=32000,checkpoint_seconds=.01,provider_factory=
         if n==8:steps.append(reply(name='search_evidence',args=dict(artifact='evtx',offset=4,limit=1)))
         steps.append(reply(name='note',args=dict(kind='open_question',text=f'Question {n}: '+('Investigate coverage and legitimate explanations. '*30),status='unresolved')))
     def recover(messages):
-        checks['original_value_omitted_before_recovery']=seen['value'] not in encoded(messages)
+        checks['historical_value_retained_before_explicit_recovery']=seen['value'] in encoded(messages)
         return reply(name='memory',args=dict(kind='verified'))
     def recover_original(messages):
         entries=last(messages)['items'];checks['verification_recovered']=any(x['eid']==seen['eid'] and x['pointer']=='/command_line' for x in entries)

@@ -293,7 +293,8 @@ class ModelBackend:
             if self.provider_name != 'openai' or self.endpoint:
                 raise ValueError('Conversational provider unsupported; no cloud fallback')
             if tool_choice not in ('auto','required','none'):raise ValueError('Invalid tool choice')
-            if len(json.dumps({'messages':messages,'tools':tools},ensure_ascii=True).encode())>544*1024:
+            from forensic_assistant.conversational_ai.envelope import TRANSPORT_MAX
+            if len(json.dumps({'messages':messages,'tools':tools},ensure_ascii=True).encode())>TRANSPORT_MAX:
                 raise ValueError('Conversational request byte limit')
             # Native tool compatibility is independent of the legacy structured
             # response readiness cache. Authentication is still checked locally.
@@ -355,6 +356,9 @@ class ModelBackend:
             request.update(conversation=conversation,raw_diagnostics=False,final_only=False)
         if d2_body_sha256 is not None:
             request.update(d2_body_sha256=d2_body_sha256, raw_diagnostics=False, final_only=False)
+        from forensic_assistant.conversational_ai.envelope import TRANSPORT_MAX
+        payload=json.dumps(request).encode()
+        if len(payload)>(TRANSPORT_MAX if conversation is not None else 1024*1024):raise ValueError('Cloud worker request byte limit')
         process = subprocess.Popen([sys.executable, '-B', '-m', 'forensic_assistant.ai.cloud_worker'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
             cwd=str(Path(__file__).resolve().parents[2]),
@@ -362,7 +366,7 @@ class ModelBackend:
         job = None
         try:
             job = WorkerJob(process.pid) if os.name == 'nt' else None
-            output, _ = process.communicate(json.dumps(request).encode(), timeout=timeout)
+            output, _ = process.communicate(payload, timeout=timeout)
             if process.returncode:
                 raise ProviderFailure('provider_failure')
             if len(output) > 2 * 1024 * 1024:

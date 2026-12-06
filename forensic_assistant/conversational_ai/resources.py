@@ -1,5 +1,6 @@
 """Offline model bounds and UI-independent resource presentation."""
 import json
+from .envelope import TRANSPORT_MAX
 from functools import lru_cache
 from importlib.metadata import distribution,PackageNotFoundError
 
@@ -80,12 +81,12 @@ def cloud_measure(model,limits,messages,tools):
     # Deliberate uncertainty margin beyond JSON tokenization, plus fixed framing.
     reserve=(measured+4)//5 if tokenizer else 0
     input_limit=min(cap['input_tokens'],cap['context_tokens']-output)-cap['framing_tokens']
-    reason='request_bytes' if size>limits['request_bytes'] else 'transport_bytes' if wire_size>544*1024 else 'model_tokens' if measured+reserve>input_limit else 'fits'
+    reason='request_bytes' if size>limits['request_bytes'] else 'transport_bytes' if wire_size>TRANSPORT_MAX else 'model_tokens' if measured+reserve>input_limit else 'fits'
     return dict(provider='openai',model=model,capacity=cap,output_tokens=output,
         input_tokens=measured,uncertainty_tokens=reserve,input_token_limit=input_limit,
         method='offline_o200k_approximation' if tokenizer else 'conservative_utf8_byte_token_fallback',
         request_bytes=size,request_byte_limit=limits['request_bytes'],transport_representation_bytes=wire_size,
-        transport_byte_limit=544*1024,actual_responses_wire_bytes=None,
+        transport_byte_limit=TRANSPORT_MAX,actual_responses_wire_bytes=None,
         tool_catalog_bytes=len(json.dumps(tools,ensure_ascii=True).encode()),fits=reason=='fits',reason=reason,
         limitation='Approximate restored-history accounting, not exact Responses conversion/tokenization; no remote count request. Fallback is explicitly one UTF-8 byte per token plus framing.')
 

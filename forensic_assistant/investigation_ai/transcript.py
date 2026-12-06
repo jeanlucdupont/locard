@@ -144,7 +144,8 @@ class Transcript:
         maximum = CONVERSATION_BYTES if self.manifest.get('storage_profile')=='conversation-long-v1' and self.manifest.get('engine')=='conversational-v1' else MAX_BYTES
         cap = maximum if terminal else maximum - 512 * 1024
         if maximum==CONVERSATION_BYTES and self.count>=CONVERSATION_EVENTS-(0 if terminal else 1):raise ValueError('TRANSCRIPT_BUDGET_EXHAUSTED')
-        if len(raw) > 600 * 1024 or self.size + len(raw) > cap:
+        from forensic_assistant.conversational_ai.envelope import event_limit
+        if len(raw) > event_limit(self.manifest,kind) or self.size + len(raw) > cap:
             self.publication.update(status='admission_rejected',stage='before_io')
             raise ValueError('TRANSCRIPT_BUDGET_EXHAUSTED')
         self.publication.update(status='attempting',stage='before_event_write',
@@ -221,11 +222,13 @@ def load(root, investigation_id):
         events = []
         chain = '0' * 64
         for i, line in enumerate(lines):
-            if len(line) > 600 * 1024:
+            from forensic_assistant.conversational_ai.envelope import event_limit
+            if len(line) > event_limit(manifest,'provider_attempt'):
                 raise ValueError('Transcript event exceeds limit')
             event = json.loads(line)
             if type(event) is not dict or set(event) != {'sequence', 'kind', 'data', 'previous', 'hash'}:
                 raise ValueError('Invalid transcript event')
+            if len(line)>event_limit(manifest,event['kind']):raise ValueError('Transcript event exceeds limit')
             stored = event.pop('hash')
             if event['sequence'] != i or event['previous'] != chain or digest(event) != stored:
                 raise ValueError('Transcript integrity check failed')

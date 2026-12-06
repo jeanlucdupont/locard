@@ -30,7 +30,7 @@ def configure(commands):
     for option,key in [('max-tokens','tokens'),('max-records','records'),('max-disclosure-bytes','disclosure_bytes'),
                        ('provider-seconds','provider_seconds'),('tool-seconds','tool_seconds'),
                        ('request-bytes','request_bytes'),('result-bytes','result_bytes'),('output-tokens','output_tokens')]:
-        p.add_argument('--'+option,type=int,default=DEFAULTS[key],help='Optional budget' if key in ('tokens','records','disclosure_bytes') else 'Optional forensic operation deadline; default waiting without deadline' if key=='tool_seconds' else 'Per-operation technical safeguard')
+        p.add_argument('--'+option,type=int,default=None if key=='request_bytes' else DEFAULTS[key],help='Optional budget' if key in ('tokens','records','disclosure_bytes') else 'Optional forensic operation deadline; default waiting without deadline' if key=='tool_seconds' else 'Per-operation technical safeguard')
 
 
 def _run(args,read=None,write=None,provider=None):

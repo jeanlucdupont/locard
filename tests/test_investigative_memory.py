@@ -31,7 +31,7 @@ def test_idempotent_transaction_and_interrupted_projection(tmp_path,monkeypatch)
     monkeypatch.setattr(w,'_project',original);w.reconcile(j.path)
     assert w.meta('next')=='2' and w.query('notes')['items'][0]['author']=='analyst'
     assert w.db.execute('PRAGMA foreign_keys').fetchone()[0]==1
-    assert w.db.execute('PRAGMA user_version').fetchone()[0]==3
+    assert w.db.execute('PRAGMA user_version').fetchone()[0]==4
     assert 'value' not in {r[1] for r in w.db.execute('PRAGMA table_info(fields)')}
     w.close();j.close()
 

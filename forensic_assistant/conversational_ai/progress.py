@@ -66,7 +66,7 @@ class Progress:
         exhausted=continuation is None and (complete is True or coverage.get('remaining_complete') is True or result.get('has_more') is False)
         # Only stable forensic outputs may prove a repeat; model prose isn't compared semantically.
         stable=dict(result)
-        for field in ('elapsed_seconds','duration_seconds','note_id'):stable.pop(field,None)
+        for field in ('elapsed_seconds','duration_seconds','note_id','execution'):stable.pop(field,None)
         result_digest=signature(stable)
         new_fields=0
         for row in [result,*result.get('records',[])]:

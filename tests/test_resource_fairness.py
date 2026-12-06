@@ -125,7 +125,7 @@ def test_cache_loader_never_downloads(monkeypatch,tmp_path):
     resources.offline_encoding.cache_clear() if hasattr(resources.offline_encoding,'cache_clear') else None
     # Obtain the real cached-loader function despite the autouse admission stub.
     import importlib
-    namespace={}
+    namespace={'__name__':resources.__name__,'__package__':resources.__package__}
     from pathlib import Path
     exec(compile(Path(resources.__file__).read_text(),resources.__file__,'exec'),namespace)
     monkeypatch.setenv('TIKTOKEN_CACHE_DIR',str(tmp_path))
