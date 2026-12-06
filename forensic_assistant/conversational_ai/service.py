@@ -327,7 +327,7 @@ class Session:
                 from .resources import request_capacity
                 _,output_tokens,_=request_capacity(self.scope['model'],limits,self.scope.get('local'))
                 request_size=len(encoded(dict(messages=wire_messages,tools=self.catalog())).encode())
-                if limits['tokens'] is not None and self.used['tokens']+(self.last_capacity['input_tokens']+self.last_capacity.get('uncertainty_tokens',0) if self.last_capacity and self.last_capacity['method'] in ('template_tokenizer','offline_o200k_approximation','conservative_utf8_byte_token_fallback') else request_size)+output_tokens>limits['tokens']:raise Paused('TOKEN_RESERVATION')
+                if limits['tokens'] is not None and self.used['tokens']+(self.last_capacity['input_tokens']+self.last_capacity.get('uncertainty_tokens',0) if self.last_capacity and self.last_capacity['method'] in ('template_tokenizer','template_tokenizer_provisional','offline_o200k_approximation','conservative_utf8_byte_token_fallback') else request_size)+output_tokens>limits['tokens']:raise Paused('TOKEN_RESERVATION')
                 # Charge and persist BEFORE entry: exposure may occur even if no reply.
                 if self.scope.get('local'):request_size=self.last_capacity['request_bytes']
                 self.used['requests']+=1;self.used['disclosure_bytes']+=size

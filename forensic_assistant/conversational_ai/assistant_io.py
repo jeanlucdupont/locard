@@ -75,7 +75,7 @@ def infer(session,phase,instructions,data,pages=()):
             session.last_capacity=measurement;session.event('context_candidate',measurement)
             if not measurement['fits']:
                 session.event('context_capacity',measurement);raise Paused('CONTEXT_CAPACITY')
-        input_reserve=measurement['input_tokens']+measurement.get('uncertainty_tokens',0) if measurement and measurement['method'] in ('template_tokenizer','offline_o200k_approximation','conservative_utf8_byte_token_fallback') else size
+        input_reserve=measurement['input_tokens']+measurement.get('uncertainty_tokens',0) if measurement and measurement['method'] in ('template_tokenizer','template_tokenizer_provisional','offline_o200k_approximation','conservative_utf8_byte_token_fallback') else size
         if limits['tokens'] is not None and session.used['tokens']+input_reserve+output>limits['tokens']:raise Paused('TOKEN_RESERVATION')
         content_size=len(encoded(messages).encode())
         if limits['disclosure_bytes'] is not None and session.used['disclosure_bytes']+content_size>limits['disclosure_bytes']:raise Paused('DISCLOSURE_LIMIT')

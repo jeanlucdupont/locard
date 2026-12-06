@@ -153,7 +153,7 @@ def full_catalog(client,timeout=180,output_tokens=512):
     return result
 
 
-def tokenization_probe(client,timeout=180,output_tokens=512):
+def tokenization_probe(client,timeout=180,output_tokens=512,tool_padding=0):
     """Two explicitly requested harmless completions, never hidden in measurement."""
     import time,uuid
     from forensic_assistant.conversational_ai.local_context import ContextMeter
@@ -163,7 +163,7 @@ def tokenization_probe(client,timeout=180,output_tokens=512):
     messages=[dict(role='system',content='Harmless synthetic parity test. Reply briefly. No forensic tool executes.'),
         dict(role='user',content='Synthetic café 日本語; C:\\Windows\\Temp\\sample.txt; EID:MFT:'+'a'*64+'; Registry HKLM\\Software\\Example; JSON "quoted"; memory: unverified reference only.')]
     histories=[messages,messages+[dict(role='assistant',content=None,tool_calls=[dict(id='synthetic-memory-1',type='function',function=dict(name='memory',arguments='{"kind":"state"}'))]),
-        dict(role='tool',tool_call_id='synthetic-memory-1',content='{"synthetic":true,"items":[],"coverage":"incomplete"}'),dict(role='user',content='Acknowledge the synthetic incomplete memory result briefly.')]]
+        dict(role='tool',tool_call_id='synthetic-memory-1',content=json.dumps(dict(synthetic=True,items=[],coverage='incomplete',padding='x'*tool_padding))),dict(role='user',content='Acknowledge the synthetic incomplete memory result briefly.')]]
     for candidate in histories:
         measured=meter.measure(candidate,tools,output_tokens,256*1024,min(timeout,30),lambda path,body:aux.append(dict(route=path,bytes=0 if body is None else len(json.dumps(body).encode()))),choice='none')
         row={'measurement':measured};rows.append(row)

@@ -48,7 +48,9 @@ def test_native_multiple_calls_unknown_usage_and_prose():
     assert not local.parse(wire(reply('call search_evidence {"artifact":"evtx"}')))['tool_calls']
 
 def test_full_local_protocol_memory_recovery(tmp_path):
-    result=simulated(tmp_path)
+    # 6.198 retains useful notes/verified values. This recovery scenario needs
+    # room for that state; independent small-envelope rejection is tested below.
+    result=simulated(tmp_path,capacity=40000)
     assert all(result['checks'].values()) and result['sequential_mode']
     assert result['protocol_requests']==result['usage']['requests']
     assert result['usage']['memory_operations']==2 and result['usage']['context_consolidations']>0

@@ -344,3 +344,6 @@ report-bundles/
 !scripts/setup_offline_tokenizer.py
 !scripts/diagnose_memory_continuity.py
 !docs/LOCARD_6_198_INVESTIGATIVE_MEMORY_AND_CONTEXT.md
+
+!scripts/diagnose_local_parity.py
+!docs/LOCARD_6_199_LOCAL_CONTEXT_PARITY_BOOTSTRAP.md
