@@ -28,6 +28,9 @@ def classify(session,question,context,*,force_model=False):
     ids=list(dict.fromkeys(context.get('evidence_ids',[])+([context['selected']] if context.get('selected') else [])))
     refs={session.workspace.display_reference(e):e for e in ids}
     if not force_model:
+        from .assistant_objectives import route
+        routed=route(question,fresh,session.scope,session.workspace)
+        if routed:return routed
         if direct(question,fresh):
             value=empty('corroborate_incident');value['entities']=[mapped(fresh[0],session.scope)]
             return value,'direct_literal_request'

@@ -117,11 +117,17 @@ class Tools:
         from .preliminary import semantic_category
         from forensic_assistant.ai.backend import redact
         arguments('show_evidence',args);check(self.scope,self.scope['case'])
-        record=self.original(args['evidence_id']);groups={};scanned=0;entries={};event_identity=[]
+        return self.semantic_page(self.original(args['evidence_id']),args)
+
+    def semantic_page(self,record,args):
+        from .preliminary import semantic_category
+        from .assistant_objectives import field_priority
+        from forensic_assistant.ai.backend import redact
+        groups={};scanned=0;entries={};event_identity=[];pointers={};original_values={}
         for i,(pointer,value) in enumerate(leaves(record)):
             if i>=10000:break
             if i%128==0:self.cancel_check()
-            scanned=i+1
+            scanned=i+1;pointers[i]=pointer;original_values[i]=value
             if record['source_type']=='evtx' and pointer in ('/event_id','/provider','/channel'):
                 if value is not None:event_identity.append(i)
                 continue
@@ -133,15 +139,37 @@ class Tools:
         for entry in entries.values():
             names=[v for _,p,v in entry if p.endswith('/name')]
             if len(entry)!=3 or not names:continue
+            equivalent={'CommandLine':'command_line','NewProcessName':'process_name','Image':'process_name','ParentProcessName':'parent_process_name'}
+            normalized=equivalent.get(names[0])
+            values=[v for _,p,v in entry if p.endswith('/value')]
+            if normalized and record.get(normalized) is not None and values==[record[normalized]]:
+                # The same original value is already eligible as its normalized
+                # scalar. Keep other substantive premises ahead of duplication;
+                # untouched name/ordinal/value entries remain in original pages.
+                continue
             category=semantic_category('/'+names[0]) or 'event_data'
             groups.setdefault(category,[]).append(tuple(i for i,_,_ in entry))
-        order=('command','process','timestamp','recorded_identity','artifact_detail','event_data')
-        indices=[]
-        for column in range(max((len(v) for v in groups.values()),default=0)):
-            for category in order:
-                group=groups.get(category,[])
-                if column<len(group) and len(indices)+len(group[column])<=args.get('limit',12):indices.extend(group[column])
-            if len(indices)>=args.get('limit',12):break
+        # Preserve complete EventData triples and provider/channel/Event ID groups.
+        # Substantive original identity precedes repetitive timestamp metadata.
+        def priority(group):
+            if tuple(event_identity)==group:return 1
+            if pointers[group[0]].startswith('/original_event_data/'):
+                entry=entries[pointers[group[0]].rsplit('/',1)[0]]
+                name=next((v for _,p,v in entry if p.endswith('/name')),'')
+                return field_priority('/'+name,record['source_type'])
+            return field_priority(pointers[group[0]],record['source_type'])
+        ordered=sorted((g for values in groups.values() for g in values),key=lambda g:(priority(g),g[0]))
+        # Reserve a qualified normalized timestamp, then fill with identifying fields.
+        stamps=[g for g in ordered if any(pointers[i].endswith('/timestamp_utc') or pointers[i]=='/timestamp_utc' for i in g)]
+        def in_window(group):
+            try:return self.scope['start']<=required_time(original_values[group[0]])<self.scope['end']
+            except (ValueError,TypeError,KeyError):return False
+        stamps.sort(key=lambda group:not in_window(group))
+        indices=list(stamps[0]) if stamps else []
+        if event_identity and len(indices)+len(event_identity)<=args.get("limit",12):indices.extend(event_identity)
+        for group in ordered:
+            if not set(group)&set(indices) and len(indices)+len(group)<=args.get('limit',12):indices.extend(group)
+
         result=self.page(record,limit=40,selected=set(indices))
         result.update(next_offset=None,selection='semantic-original-fields-v1',original_pages_available=True,
             fields_considered=scanned,fields_omitted=max(0,scanned-len(indices)),
@@ -154,6 +182,8 @@ class Tools:
                 result['fields'].remove(field);result['fields_omitted']+=1
         for field in result['fields']:field['basis']='deterministic derived field' if field['field'].startswith('/detail/userassist/') else 'retained record field'
         result['categories_present']=sorted({semantic_category(f['field']) or 'recorded_identity' for f in result['fields']})
+        from .assistant_objectives import observation_semantics
+        result['observation_semantics']=observation_semantics(record)
         result['limitations'].append('Selection is bounded and noncontiguous; use show_evidence offset=0 for ordinary complete pagination. Categories are presentation labels, not forensic conclusions.')
         return result
 
@@ -219,7 +249,9 @@ class Tools:
             return dict(verified=True,evidence_id=eid,field=pointer,value=observed,timestamp_meaning=label,
                         basis='deterministic derived field' if pointer.startswith('/detail/userassist/') else 'retained record field',
                         limitation='Verified original field equality only; accompanying model prose is not independently verified.')
-        query=dict(args);timeline=name in ('timeline','around')
+        query=dict(args)
+        if 'powershell' in query:query['powershell']=query['powershell']=='recorded'
+        timeline=name in ('timeline','around')
         if name=='around':
             record=self.original(query.pop('evidence_id'));slot=query.pop('timestamp_slot')
             stamps=[t for t in record['timestamps'] if t['slot']==slot and t.get('timestamp_utc')]
@@ -247,7 +279,7 @@ class Tools:
         projection_started=time.monotonic()
         pages=[]
         for record in result.pop('records'):
-            page=self.page(record,0,12)
+            page=self.semantic_page(record,dict(limit=12))
             # Search summaries carry original timestamps with their full semantics.
             page['timestamps']=record.get('timestamps',[])[:8]
             page['timestamps_truncated']=len(record.get('timestamps',[]))>8

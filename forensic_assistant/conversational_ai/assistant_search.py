@@ -9,13 +9,15 @@ def begin(session,context,brief):
     # All current preparation searches, including metadata omitted from a small
     # briefing. SQL scope is the current intake frontier, never previous searches.
     frontier=session.workspace.db.execute("SELECT MAX(sequence) FROM events WHERE kind='preliminary_intake'").fetchone()[0]
-    rows=session.workspace.db.execute("SELECT id,arguments,coverage FROM actions WHERE sequence>? AND tool='search_evidence' AND status IN ('completed','partial') ORDER BY sequence",(frontier,))
+    rows=session.workspace.db.execute("SELECT id,tool,arguments,coverage FROM actions WHERE sequence>? AND tool IN ('search_evidence','discover_execution_behaviors','discover_security_signals','activity_overview') AND status IN ('completed','partial') ORDER BY sequence",(frontier,))
     for row in rows:
         args=json.loads(row['arguments'])
         recorded=json.loads(row['coverage'])
         found=[r[0] for r in session.workspace.db.execute('SELECT eid FROM action_evidence WHERE action=? ORDER BY eid',(row['id'],))]
         shown={p['evidence_id'] for p in brief['original_pages']}
-        cursors.append(dict(arguments=args,next_offset=recorded.get('next_offset'),pending=[eid for eid in found if eid not in shown]))
+        cursor_key='evtx_after' if 'content_search' in recorded else 'object_after' if 'object_search' in recorded else 'offset'
+        nested=recorded.get('content_search',recorded.get('object_search',{}))
+        cursors.append(dict(tool=row['tool'],cursor_key=cursor_key,arguments=args,next_offset=nested.get('next_cursor') if cursor_key!='offset' else recorded.get('next_offset'),pending=[eid for eid in found if eid not in shown]))
     context['search_id']=sid;context['search_cursors']=cursors
     context['search_population']=[p['evidence_id'] for p in brief['original_pages']]
     session.event('assistant_search_page',dict(search_id=sid,indicators=context['entities'],initial=True,
@@ -34,12 +36,13 @@ def continuation(assistant,context):
     for cursor in cursors:
         pending=cursor['pending']
         if not pending and cursor['next_offset'] is not None:
-            args={**cursor['arguments'],'offset':cursor['next_offset']}
-            value=operation(s,'search_evidence',args)
+            cursor_key=cursor.get('cursor_key','offset')
+            args={**cursor['arguments'],cursor_key:cursor['next_offset']}
+            value=operation(s,cursor.get('tool','search_evidence'),args)
             coverage.append({k:v for k,v in value.items() if k!='records'})
             if value.get('operation_failed'):failed=True;break
-            nxt=value.get('next_offset')
-            if nxt is not None and (type(nxt) is not int or nxt<=args['offset']):
+            nxt=value.get('next_offset') if cursor_key=='offset' else value.get('content_search',value.get('object_search',{})).get('next_cursor')
+            if nxt is not None and ((cursor_key=='offset' and (type(nxt) is not int or nxt<=args['offset'])) or (cursor_key!='offset' and (type(nxt) is not str or nxt==args[cursor_key]))):
                 failed=True;break
             cursor['next_offset']=nxt
             retrieved+=len(value.get('records',[]))
@@ -65,8 +68,10 @@ def continuation(assistant,context):
 
 def recommendations(assistant,context):
     available=json.loads(assistant.session.workspace.meta('artifact_availability') or '{}')
-    choices=['Review the recorded times and command lines.'] if context.get('evidence_ids') or context.get('selected') else ['Supply an explicit indicator, or request exploratory discovery.']
-    if context.get('selected'):choices+=['Inspect recorded parent identity; missing identity does not prove no parent existed.','Inspect nearby recorded activity using the selected timestamp.']
+    choices=['Inspect the original metadata and its timestamp meanings.'] if context.get('evidence_ids') or context.get('selected') else ['Supply an explicit indicator, or request exploratory discovery.']
+    services=context.get('record_services',{}).get(context.get('selected'),[])
+    if 'parent_process' in services:choices+=['Inspect recorded parent identity; missing identity does not prove no parent existed.']
+    if 'command_line' in services:choices+=['Inspect the recorded command line.']
     if more(context):choices.insert(0,'Request /more to examine additional matching originals.')
     return assistant.result('recommendations','opportunities',recommendations=dict(executable=choices[:4],
         additional_evidence=['If parent identity or effects are missing, obtain relevant process-creation or activity telemetry before attributing them.'],

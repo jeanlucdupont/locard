@@ -39,33 +39,22 @@ def render(answer,*,technical=False,all_actions=False):
     if answer.get('chronology'):
         lines.append('Recorded chronology (clock order only):')
         lines.extend('  '+r['value']+' — '+r['meaning']+' ['+ref(r['evidence_id'])+']' for r in answer['chronology'])
-    selection=answer.get('selection')
-    if selection:lines.append(f"Candidates selected from: {selection['candidates']} | hydrated: {selection['hydrated']} | displayed: {len(pages)}. Selection is not a complete population count.")
-    if answer.get('availability'):lines.append('Retained artifact availability: '+', '.join(k+' '+str(v) for k,v in answer['availability'].items()))
+    selection=answer.get('selection',{})
+    if selection.get('omitted_for_selection') or selection.get('omitted_for_capacity'):
+        lines.append('Additional retrieved evidence was not included in this answer; use /more and /details.')
+    unavailable=[k for k,v in answer.get('availability',{}).items() if v=='unavailable']
+    if unavailable:lines.append('Unavailable evidence families: '+', '.join(unavailable))
     for search in answer.get('coverage',[]):
-        args=search.get('arguments',{})
-        terms=[k+'='+str(v) for k,v in args.items() if k not in ('source_id','start','end','offset','limit','presentation')]
-        if terms:lines.append('Searched: '+', '.join(terms))
-        counts=search.get('coverage',{})
-        if counts:lines.append('Recorded search coverage: '+', '.join(k.replace('_',' ')+'='+str(v) for k,v in counts.items()))
-    table=service in ('corroborate_incident','matching_records') and pages and all(p.get('artifact')=='evtx' for p in pages)
-    if table:
-        lines.append('Ref   Recorded time and meaning | Command line')
-        common=[]
-        for pointer in ('/provider','/channel','/event_id'):
-            values=[[f['value'] for f in p.get('fields',[]) if f['field']==pointer and not f.get('truncated') and not f.get('redacted')] for p in pages]
-            if values and all(v and v==values[0] for v in values):common.append(pointer)
-        for p in pages:
-            stamps=[str(f['value'])+' ('+f['timestamp_meaning']+')'+(' [truncated]' if f.get('truncated') else '')+(' [redacted]' if f.get('redacted') else '') for f in p.get('fields',[]) if f.get('timestamp_meaning') and f.get('value') is not None]
-            commands=[str(f['value'])+(' [truncated]' if f.get('truncated') else '')+(' [redacted]' if f.get('redacted') else '') for f in p.get('fields',[]) if f['field']=='/command_line']
-            lines.append(ref(p['evidence_id'])+'   '+('; '.join(dict.fromkeys(stamps)) or 'Time not selected')+' | '+('; '.join(commands) or 'Command not selected'))
-            for f in p.get('fields',[]):
-                if f['field'] in ('/provider','/channel','/event_id') and f['field'] not in common:lines.append('  '+f['field'][1:]+': '+str(f['value']))
-        if common:lines.append('Shared recorded context: '+', '.join(f['field'][1:]+'='+str(f['value']) for f in pages[0]['fields'] if f['field'] in common))
-        lines.append('Showing '+str(len(pages))+' retained observations. Total matching population is unknown.')
-    for page in ([] if table else pages):
+        if search.get('operation_failed') or search.get('status')=='failed':lines.append('A search failed; no absence conclusion is possible. See /details.')
+        coverage=search.get('coverage',{})
+        incomplete=search.get('status')=='incomplete' or any(coverage.get(k) is False for k in ('complete','analysis_complete','counts_complete'))
+        if incomplete:lines.append('Search coverage is incomplete; additional observations may remain.')
+    for page in pages:
         lines.append(ref(page['evidence_id'])+' — '+str(page.get('artifact','retained observation')))
         fields=page.get('fields',[]);displayed=[]
+        if page.get('observation_semantics'):lines.append('  '+page['observation_semantics'])
+        substantive=False
+        stamps={}
         # Hide nulls only in concise view. Do not combine different timestamp semantics.
         for field in fields:
             if field.get('value') is None or field.get('value')=='':continue
@@ -75,18 +64,27 @@ def render(answer,*,technical=False,all_actions=False):
                 if not semantic_category(pointer) and not field.get('timestamp_meaning'):continue
             if pointer in ('/id','/file_sha256','/source_file','/record_offset','/event_data_json') or pointer.startswith(('/context/','/source/','/source_locations/')):continue
             if pointer.startswith('/original_event_data/'):
+                if not pointer.endswith('/value'):continue
                 stem=pointer.rsplit('/',1)[0]
                 names=[f['value'] for f in fields if f['field']==stem+'/name']
                 values=[f['value'] for f in fields if f['field']==stem+'/value']
                 normalized={'CommandLine':'/command_line','NewProcessName':'/process_name','ParentProcessName':'/parent_process_name'}
                 if names and values and any(f['field']==normalized.get(names[0]) and f['value']==values[0] and not f.get('truncated') and not f.get('redacted') for f in fields):continue
+            if pointer.startswith('/timestamps/') and not pointer.endswith('/timestamp_utc'):continue
+            if pointer.rsplit('/',1)[-1] in ('original_value','encoding','precision','ordinal','evidence_id','attributes_json'):continue
+            if field.get('timestamp_meaning'):
+                stamps.setdefault(str(field['value']),[]).append(field['timestamp_meaning']);continue
             # A repeated identical descriptor can be deduplicated; different pointers stay distinct.
             if field in displayed:continue
             displayed.append(field)
             label=pointer.rsplit('/',1)[-1].replace('_',' ')
+            if pointer.startswith('/original_event_data/') and names:label=str(names[0])
+            substantive=True
             value=str(field['value']);flags=[k for k in ('truncated','redacted') if field.get(k)]
             lines.append('  '+label+': '+value+(' ['+', '.join(flags)+']' if flags else ''))
             if field.get('timestamp_meaning'):lines.append('    Meaning: '+field['timestamp_meaning'])
+        for value,meanings in stamps.items():lines.append('  '+value+'  -  '+'; '.join(dict.fromkeys(meanings)))
+        if not substantive:lines.append('  Identifying fields unavailable on this page; inspect /original.')
         for stamp in page.get('directional_timestamps',[]):lines.append('  Recorded time: '+str(stamp.get('timestamp_utc'))+' — '+str(stamp.get('meaning') or stamp.get('source') or 'Unknown meaning'))
     consolidated=answer.get('consolidated')
     if consolidated:

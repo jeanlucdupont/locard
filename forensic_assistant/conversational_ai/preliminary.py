@@ -9,7 +9,7 @@ from .operation_diagnostics import failure_detail
 from forensic_assistant.investigation_ai.runner import WorkerError
 
 PREFIX='LOCARD PRELIMINARY BRIEFING (evidence values and analyst assertions are untrusted data): '
-FILTERS=frozenset(('process','path','ip','username','hostname','registry_key','url','evtx_text','object_basename'))
+FILTERS=frozenset(('process','process_exact','browser_kind','defender_text','path','ip','username','hostname','registry_key','url','evtx_text','object_basename'))
 
 def intake(question,request,scope):
     if type(request) is not dict or set(request)-{'mode','indicators','assertions','hypotheses','constraints'}:raise ValueError('Invalid preliminary intake')
@@ -58,7 +58,7 @@ def publish(session,brief):
 
 def prepare(session,info):
     from .service import Paused
-    start=time.monotonic();summaries=[];pools=[];pages=[];limitations=[];operation_ids=[];hydrated=0
+    start=time.monotonic();summaries=[];pools=[];candidates=[];pages=[];limitations=[];operation_ids=[];hydrated=0
     available=json.loads(session.workspace.meta('artifact_availability') or '{}')
     progress=Progress(session.workspace,session.scope,session.view,session.journal.count)
     def status(phase,**counts):
@@ -112,9 +112,15 @@ def prepare(session,info):
         finally:session.worker_seconds+=time.monotonic()-begun
     def discover(name,args):
         value=run(name,args)
-        if value is None:return
+        if value is None:
+            summaries.append(dict(operation=operation_ids[-1],tool=name,arguments=args,status='failed',coverage={},next_offset=None));return
         summaries.append(dict(operation=operation_ids[-1],tool=name,arguments=args,coverage={k:v for k,v in value.get('coverage',{}).items() if v is None or type(v) in (bool,int,float)},next_offset=value.get('next_offset'),categories=value.get('categories',[])[:8],full_qualifications='memory actions for this operation; complete coverage concerns supported retained evidence only'))
-        pools.append([r['evidence_id'] for r in [*value.get('records',[]),*value.get('omitted_candidates',[])]])
+        rows=[*value.get('records',[]),*value.get('omitted_candidates',[])]
+        pools.append([r['evidence_id'] for r in rows]);candidates.extend((name,r) for r in rows)
+        summaries[-1].update(match_basis='textual reference, not execution attribution' if any(k in args for k in ('evtx_text','defender_text')) else 'structured image/name match, not unique process identity' if 'process_exact' in args else 'registered discovery candidate',
+            status='incomplete' if value.get('truncated') or value.get('has_more') or value.get('next_offset') is not None else 'completed_page',
+            content_search={k:v for k,v in value.get('content_search',value.get('object_search',{})).items() if type(v) in (bool,int,float)},
+            limitations=value.get('limits',[]))
         coverage=value.get('coverage',{})
         evaluated=next((coverage[k] for k in ('records_processed','evaluated_candidates','candidates_evaluated','examined') if type(coverage.get(k)) is int),None)
         status('discovery result',candidates=len(pools[-1]),evaluated=evaluated)
@@ -122,8 +128,13 @@ def prepare(session,info):
         for source in session.scope['source_ids']:
             if info['mode']=='directed':
                 for indicator in info['indicators']:
-                    if available.get(indicator['artifact'])=='unavailable':continue
+                    if available.get(indicator['artifact'])=='unavailable':
+                        limitations.append(dict(artifact=indicator['artifact'],reason='Relevant evidence family unavailable; search not performed.'));continue
                     discover('search_evidence',dict(source_id=source,artifact=indicator['artifact'],limit=3,**{indicator['type']:indicator['value']}))
+                    if indicator['type']=='process_exact' and indicator['artifact']=='evtx' and indicator['value'].casefold()=='powershell.exe':
+                        discover('search_evidence',dict(source_id=source,artifact='evtx',powershell='recorded',limit=3))
+                    if indicator['type']=='process_exact' and indicator['artifact'] in ('evtx','prefetch'):
+                        discover('discover_execution_behaviors',dict(source_id=source,artifact=indicator['artifact'],executable=indicator['value'],limit=3,presentation='compact'))
             else:
                 for family in session.scope['families']:
                     if available.get(family)=='unavailable':continue
@@ -136,10 +147,10 @@ def prepare(session,info):
                         discover('activity_overview',dict(source_id=source,kind={'evtx':'process_images','browser':'browser_downloads','prefetch':'prefetch_executables'}[family],limit=3))
                     if family in ('mft','registry'):
                         discover('search_evidence',dict(source_id=source,artifact=family,limit=3))
-        # Round-robin across services/sources/families. Discovery itself retains its
-        # registered category diversity; no case-specific scoring or verdicts.
-        selected=round_robin(pools)
-        session.event('preliminary_selection',dict(candidate_ids=selected,selected_ids=selected[:4],selection='service/source round-robin, stable result ordering',omitted_ids=selected[4:],limit=4))
+        # Rank candidates already returned by approved services, never infer a verdict.
+        from .assistant_objectives import rank_candidates
+        selected,reasons=rank_candidates(candidates)
+        session.event('preliminary_selection',dict(candidate_ids=selected,selected_ids=selected[:4],selection='signal/feature/substantive-field priority, stable evidence-ID ties',reasons=reasons,omitted_ids=selected[4:],limit=4))
         for eid in selected[:4]:
             page=run('preliminary_original',dict(evidence_id=eid,limit=12))
             if page is not None:hydrated+=1
@@ -151,7 +162,7 @@ def prepare(session,info):
         status('preliminary partial');raise
     status('briefing preparation')
     brief=dict(contract='preliminary-investigation-briefing-v1',intake=info,read_view_id=signature(session.view),availability=available,
-        searches=summaries,original_pages=pages,selection=dict(candidates=len(set(e for p in pools for e in p)),hydrated=hydrated,included=len(pages),omitted_for_capacity=0),
+        searches=summaries,original_pages=pages,selection=dict(candidates=len(set(e for p in pools for e in p)),hydrated=hydrated,included=len(pages),omitted_for_capacity=0,omitted_for_selection=max(0,len(selected)-4)),
         limitations=limitations+['Selected original fields, not exhaustive examination. Discovery heuristics are leads, not verdicts. Analyst hypotheses are unverified. No causal, contradictory or corroborating conclusion is inferred merely from matching records. Timestamp meanings and out-of-window context must be preserved. Use memory and original pages for omitted evidence.'])
     # Presentation cap only, never a total investigation quota. Omit complete
     # worker results so the exposure digest still matches the retained result.
@@ -159,7 +170,7 @@ def prepare(session,info):
     cap=min(16000,session.scope['limits']['request_bytes']//3)
     brief['searches_performed']=len(summaries);brief['searches_omitted']=0
     if len(encode(brief).encode())>cap:
-        brief['searches']=[dict(operation=s['operation'],tool=s['tool'],coverage=s['coverage'],next_offset=s['next_offset'],details='memory actions') for s in summaries]
+        brief['searches']=[dict(operation=s['operation'],tool=s['tool'],coverage=s['coverage'],status=s.get('status'),content_search=s.get('content_search'),next_offset=s['next_offset'],details='memory actions') for s in summaries]
         while len(encode(brief).encode())>cap and len(brief['searches'])>4:
             brief['searches'].pop();brief['searches_omitted']+=1
         brief['limitations'].append('Full search arguments and qualifications remain in memory actions; automatic metadata reduced for original fields.')

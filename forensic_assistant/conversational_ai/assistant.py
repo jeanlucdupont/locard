@@ -115,15 +115,15 @@ class Assistant:
             if intent['evidence_id'] is not None:
                 if context.get('selected')!=intent['evidence_id']:context.pop('pending_context_question',None)
                 context['selected']=intent['evidence_id']
-                if origin in ('numbered_selection','analyst_record_selection','explicit_structured'):context['explicit_selected']=intent['evidence_id']
+                if origin in ('numbered_selection','analyst_record_selection','explicit_structured','direct_registered_question'):context['explicit_selected']=intent['evidence_id']
             service=intent['intent'];s.event('assistant_service',dict(service=service,scope=s.scope,arguments=intent))
             t=time.monotonic()
             answer=self.execute(service,intent,context,'/selection' if origin=='analyst_record_selection' or (origin=='numbered_selection' and intent['evidence_id']) else question)
             s.event('assistant_service_timing',dict(service=service,seconds=time.monotonic()-t))
-            if (origin=='model_proposal' and
+            if (origin in ('model_proposal','direct_interpretation_request') and
                 service in ('corroborate_incident','exploratory','command_line','parent_process','process_timing') and answer.get('observations')):
                 from .assistant_collaboration import explain
-                answer.update(explain(s,question,answer.pop('_original_pages',answer['observations']),answer['coverage'],context))
+                answer.update(explain(s,question,answer.pop('_original_pages',answer['observations']),answer['coverage'],context,search_summary={k:answer.get(k) for k in ('selection','availability','status')}))
             answer.pop('_original_pages',None)
             return self.finish(context,answer)
         except KeyboardInterrupt:
@@ -170,7 +170,13 @@ class Assistant:
             context['evidence_ids']=ids[:4]
             if not context.get('explicit_selected'):context['selected']=ids[0] if len(ids)==1 else None
         if context.get('explicit_selected'):context['selected']=context['explicit_selected']
-        available=['process_timing','command_line','parent_process','activity_before','activity_after','inspect_original','interpret_evidence','summary'] if context['evidence_ids'] or context.get('selected') else ['exploratory','summary']
+        from .assistant_objectives import applicable
+        if answer.get('observations'):
+            retained={eid:v for eid,v in context.get('record_services',{}).items() if eid==context.get('selected')}
+            context['record_services']=retained
+            for p in answer['observations']:context['record_services'][p['evidence_id']]=applicable([p])
+        chosen=[context['selected']] if context.get('selected') else context['evidence_ids']
+        available=list(dict.fromkeys(v for eid in chosen for v in context.get('record_services',{}).get(eid,['inspect_original','interpret_evidence','summary']))) if chosen else ['exploratory','summary']
         available+=['recommendations']
         from .assistant_search import more
         if more(context):available+=['matching_records']
@@ -217,8 +223,11 @@ class Assistant:
                         if status=='normalized':chronology.append(dict(evidence_id=page['evidence_id'],field=f['field'],value=f['value'],meaning=f['timestamp_meaning'],sort_time=stamp))
             history=[];history_size=0;history_more=False
             for row in s.workspace.db.execute('SELECT data FROM assistant_search_pages ORDER BY sequence LIMIT 81'):
-                if len(history)>=80 or history_size+len(row[0].encode())>16384:history_more=True;break
-                history.append(json.loads(row[0]));history_size+=len(row[0].encode())
+                entry=json.loads(row[0])
+                entry['coverage']=[{k:c[k] for k in ('tool','status','next_offset') if k in c} for c in entry.get('coverage',[])]
+                size=len(json.dumps(entry,ensure_ascii=True).encode())
+                if len(history)>=80 or history_size+size>16384:history_more=True;break
+                history.append(entry);history_size+=size
             return self.result(service,'consolidated_findings',search_history=history,search_history_more=history_more,original_indicators=context.get('original_indicators',[]),narrative=context['narrative'],indicators=context['entities'],observations=consolidated['observations'],consolidated=consolidated,chronology=sorted(chronology,key=lambda r:(r['sort_time'],r['evidence_id'],r['field']))[:20],limitations=[consolidated['limitation'],'Chronology orders at most 20 parseable recorded timestamps on this summary page; meanings differ and clock skew is unknown. No causal ordering is established.'])
         if service in ('corroborate_incident','exploratory'):
             indicators=intent['entities'] or context['entities']
@@ -227,8 +236,9 @@ class Assistant:
                 indicators=list({(i['artifact'],i['type'],i['value']):i for i in indicators}.values())
                 if len(indicators)>8:return self.result(service,'not_assessable',answer_text='Select fewer indicators for this bounded cross-family search; no searches were run.')
             if service!='exploratory' and not indicators:return self.result(service,'not_assessable',limitations=['Supply an explicit indicator, or choose exploratory discovery. No broad search was started.'])
-            focus=lambda items:[(i['artifact'],i['type'],i['value']) for i in items]
-            changed=focus(indicators)!=focus(context['entities']) or service=='exploratory'
+            # Every admitted search starts fresh selection/cursors, even for a
+            # repeated literal. Historical aliases and findings remain in SQLite.
+            changed=True
             # Do not mutate selection until deterministic preparation succeeds.
 
             brief=prepare(s,intake(question,dict(mode='exploratory' if service=='exploratory' else 'directed',indicators=indicators),s.scope))
@@ -326,7 +336,10 @@ class Assistant:
             refs=[words[1],words[2] if len(words)==3 else words[3]]
             ids=[self.session.workspace.resolve_reference(r) for r in refs]
             if len(words)==5:pointers=[words[2],words[4]]
-        else:ids=context.get('evidence_ids',[])
+        else:
+            import re
+            refs=re.findall(r'\bE\d+\b',question)
+            ids=[self.session.workspace.resolve_reference(r) for r in refs] if refs else context.get('evidence_ids',[])
         if len(ids)!=2 or any(e is None for e in ids):return self.result('elapsed_time','not_assessable',answer_text='Select two displayed records: /elapsed E# E#. No timestamps were guessed.')
         pages=[operation(self.session,'preliminary_original',dict(evidence_id=e,limit=40)) for e in ids]
         try:value=elapsed(pages,pointers)

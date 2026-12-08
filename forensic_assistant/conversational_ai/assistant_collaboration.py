@@ -103,7 +103,7 @@ def project_context(workspace,event):
     db.execute('INSERT INTO notes VALUES (?,?,?,?,?,?,?,?)',(d['id'],event['sequence'],'analyst_context','analyst','active',d['statement'],encoded(d),d['supersedes']))
 
 
-def explain(session,question,pages,coverage,context,derived=()):
+def explain(session,question,pages,coverage,context,derived=(),search_summary=None):
     from .assistant_io import infer
     from forensic_assistant.investigation_ai.contracts import loads
     analyst=context_items(session.workspace,context.get('selected'))
@@ -111,7 +111,7 @@ def explain(session,question,pages,coverage,context,derived=()):
         saved=[json.loads(r[0]) for r in session.workspace.db.execute("SELECT value FROM assistant_summary_notes WHERE kind='derived' ORDER BY first_event DESC LIMIT 8")]
         current={p['evidence_id']:p for p in pages}
         derived=[v for v in saved if all(s['evidence_id'] in current and any(f['field']==s['field'] and f['value']==s['value'] for f in current[s['evidence_id']]['fields']) for s in v['supports'])]
-    data=dict(question=question,analyst_context=analyst,derived=list(derived),coverage=coverage,
+    data=dict(question=question,analyst_context=analyst,derived=list(derived),coverage=coverage,search_summary=search_summary,
               limitation='Selected original fields only; no independent verification or causal conclusion is implied.')
     from forensic_assistant.ai.provider_diagnostics import ProviderFailure
     try:raw=infer(session,'collaborative_interpretation',EXPLANATION,data,pages)

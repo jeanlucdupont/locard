@@ -87,8 +87,14 @@ def test_large_population_stays_paged(tmp_path):
     try:
         first=a.ask('Search for the process large.exe.')
         result=a.ask('Show me all matching executions of large.exe.')
-        assert len(first['observations'])==len(result['observations'])==3
-        assert result['more_available'] and result['search_counts']['total_matches'] is None
+        assert 0<len(first['observations'])<=4 and 0<len(result['observations'])<=3
+        seen=[p['evidence_id'] for p in first['observations']+result['observations']]
+        for _ in range(100):
+            if not result['more_available']:break
+            result=a.ask('/more');seen.extend(p['evidence_id'] for p in result['observations'])
+        assert len(seen)==len(set(seen))==40
+        assert not result['more_available']
+        assert result['search_counts']['total_matches'] is None
         assert s.used['requests']==0 and not s.disclosed
     finally:s.close()
 

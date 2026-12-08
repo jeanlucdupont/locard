@@ -59,7 +59,7 @@ def extract(text):
 def mapped(candidate,scope,intent=None):
     kind=candidate['type'];value=candidate['value']
     # Supported mapping is intentionally small. Do not invent hash/domain retrieval.
-    choices={'filename':('mft','object_basename'),'executable':('evtx','process'),'path':('mft','path'),'registry':('registry','registry_key'),'url':('browser','url'),'ip':('evtx','ip')}
+    choices={'filename':('mft','object_basename'),'executable':('evtx','process_exact'),'path':('mft','path'),'registry':('registry','registry_key'),'url':('browser','url'),'ip':('evtx','ip')}
     if kind=='path':
         if intent in ('process_timing','command_line','parent_process'):choices['path']=('evtx','process')
         else:raise IntakeError('ambiguous_candidate','I identified a full path. Process identity and file activity are different searches. Ask a process timing/command question, or use an explicit file search; no unrelated search was substituted.')

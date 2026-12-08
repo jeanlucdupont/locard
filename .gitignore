@@ -350,3 +350,6 @@ report-bundles/
 
 !scripts/diagnose_collaborative.py
 !docs/LOCARD_6_200_COLLABORATIVE_INVESTIGATION.md
+
+!scripts/diagnose_routing_retrieval.py
+!docs/LOCARD_6_201_INVESTIGATIVE_ROUTING_AND_RETRIEVAL.md

@@ -65,7 +65,8 @@ def test_pagination_history_and_focus(tmp_path):
     finally:s.close()
     assert hashlib.sha256(path.read_bytes()).hexdigest()==before
     searches=[e['data']['arguments'] for e in events(s.journal.path) if e['kind']=='tool_attempt' and e['data']['name']=='search_evidence']
-    assert [x.get('offset',0) for x in searches]==[0,3,6,0]
+    assert [x.get('offset',0) for x in searches if 'process_exact' in x]==[0,3,6,0]
+    assert any('evtx_text' in x for x in searches)  # Separate text search, never an implicit process-filter expansion.
 
 def test_independent_original_cursor_and_no_context_loss(tmp_path):
     s,_,_=session_for(tmp_path,[reply('invalid')]);a=Assistant(s)
