@@ -19,6 +19,7 @@ def begin(session,context,brief):
         nested=recorded.get('content_search',recorded.get('object_search',{}))
         cursors.append(dict(tool=row['tool'],cursor_key=cursor_key,arguments=args,next_offset=nested.get('next_cursor') if cursor_key!='offset' else recorded.get('next_offset'),pending=[eid for eid in found if eid not in shown]))
     context['search_id']=sid;context['search_cursors']=cursors
+    context['file_correspondence']=None
     context['file_listing']=brief.get('selection',{}).get('mode')=='listing'
     context['search_population']=[p['evidence_id'] for p in brief['original_pages']]
     session.event('assistant_search_page',dict(search_id=sid,indicators=context['entities'],initial=True,
@@ -62,7 +63,8 @@ def continuation(assistant,context):
         evidence_ids=[p['evidence_id'] for p in pages],coverage=coverage,more=more(context),failed=failed))
     # Persist consumed cursors before rendering; a subsequent presentation failure cannot restart page one.
     assistant.save(context)
-    return assistant.result('matching_records','search_failed' if failed else 'recorded_observations',observations=pages,
+    from .assistant_files import assess_paths
+    return assistant.result('matching_records','search_failed' if failed else 'recorded_observations',observations=pages,path_correspondence=assess_paths(pages,context.get('file_correspondence')),
         indicators=context['entities'],coverage=coverage,more_available=more(context),
         search_counts=dict(retrieved=retrieved,displayed=len(pages),hydrated=len(pages),total_matches=None,ai_disclosed_by_service=0),
         limitations=['At most three originals per continuation. Total matching population is unknown; no additional count query. Exhausted pagination is not proof of absence outside recorded search coverage. No originals sent to AI by this service.'])

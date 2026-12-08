@@ -79,7 +79,8 @@ def test_original_worker_rejects_invalid_evtx_basename_and_valid_plans_work(tmp_
    for ptr in b['original_fields']:assert any(f['field']==ptr for f in deep['fields'])
  finally:db.close()
 
-def test_rejection_is_not_negative_evidence(tmp_path,monkeypatch):
+@pytest.mark.parametrize('query',['Find filesystem records for note.txt',r'Show filesystem metadata for C:\Data\note.txt'])
+def test_rejection_is_not_negative_evidence(tmp_path,monkeypatch,query):
  from scripts.diagnose_question_acquisition import fixture
  from forensic_assistant.conversational_ai.contracts import authorize
  from forensic_assistant.conversational_ai.service import Session
@@ -94,9 +95,10 @@ def test_rejection_is_not_negative_evidence(tmp_path,monkeypatch):
   return real(name,args,**kw)
  monkeypatch.setattr(s.worker,'call',reject)
  try:
-  answer=Assistant(s).ask('Find filesystem records for note.txt')
+  answer=Assistant(s).ask(query)
   assert answer['status']=='search_rejected' and not answer['observations'] and s.used['requests']==0
   assert 'Search rejected' in render(answer)
+  assert len(answer['retrieval_stages'])==1
  finally:s.close()
 
 def test_end_to_end(tmp_path,monkeypatch):
@@ -104,3 +106,22 @@ def test_end_to_end(tmp_path,monkeypatch):
  monkeypatch.setenv('LOCALAPPDATA',str(tmp_path/'profile'))
  r=run(tmp_path/'fixture');assert all(r['checks'].values()) and r['failures']==[{'tool':'search_evidence','code':'TOOL_REJECTED'}]
  assert r['cache_hits']>0
+
+
+def test_path_correspondence_is_qualified_and_preserves_originals():
+ from forensic_assistant.conversational_ai.assistant_files import assess_paths
+ selection=dict(requested_path=r'C:\Data\sample.ps1',method='basename_candidate')
+ def page(value,**flags):return dict(evidence_id='synthetic',artifact='mft',fields=[dict(field='/objects/0/original',value=value,**flags)])
+ cases=[(r'\Data\sample.ps1','matching_hierarchy_volume_unverified'),(r'D:\Data\sample.ps1','matching_hierarchy_different_or_unverified_volume'),(r'\Elsewhere\sample.ps1','different_directory_hierarchy'),(r'\DATA~1\sample.ps1','partial_or_unresolved_path')]
+ for value,category in cases:
+  result=assess_paths([page(value)],selection)[0]
+  assert result['recorded_paths'][0]['category']==category
+  assert result['recorded_paths'][0]['original']==value and result['requested_path']==selection['requested_path']
+ assert assess_paths([page(r'\Data\sample.ps1',truncated=True)],selection)[0]['recorded_paths'][0]['category']=='partial_or_unresolved_path'
+
+ # A matching string cannot erase an explicitly incomplete reconstruction.
+ partial=page(r'\Data\sample.ps1');partial['fields'].append(dict(field='/detail/names/0/path_status',value='missing_parent'))
+ assert not assess_paths([partial],selection)[0]['suitable_for_qualified_chronology']
+ for wording in ('exact-only','exact path only','only exact'):
+  scope=SimpleNamespace(scope=dict(families=FAMILIES,source_ids=['s'],start='a',end='b',temporal_policy='x'))
+  assert plan(scope,'Show '+wording+' filesystem metadata for "C:\\Data\\sample.ps1"',{})['exact_only']

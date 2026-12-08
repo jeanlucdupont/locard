@@ -56,9 +56,20 @@ def render(answer,*,technical=False,all_actions=False):
         coverage=search.get('coverage',{})
         incomplete=search.get('status')=='incomplete' or any(coverage.get(k) is False for k in ('complete','analysis_complete','counts_complete'))
         if incomplete:lines.append('Search coverage is incomplete; additional observations may remain.')
+    if answer.get('path_correspondence'):lines.append('Requested path: '+answer['path_correspondence'][0]['requested_path'])
     for page in pages:
         if page in answer.get('historical_observations',[]):lines.append('Earlier observation — context, not a new filesystem match:')
         lines.append(ref(page['evidence_id'])+' — '+str(page.get('artifact','retained observation')))
+        for comparison in answer.get('path_correspondence',[]):
+            if comparison['evidence_id']!=page['evidence_id']:continue
+            lines.append('  Retrieval: '+comparison['method'].replace('_',' ')+'; '+comparison['volume_identity'])
+            if comparison['recorded_volume_root']:lines.append('  Recorded original volume root: '+str(comparison['recorded_volume_root'])+' (source metadata, not independently verified)')
+            shown_paths=set()
+            for path in comparison['recorded_paths']:
+                key=(path['category'],path['original'])
+                if key in shown_paths:continue
+                shown_paths.add(key)
+                lines.append('  Path correspondence: '+path['category'].replace('_',' ')+' - '+path['original'])
         if page.get('match_basis_omitted'):lines.append('  Some match metadata omitted by the bounded result size; no additional match meaning is inferred.')
         for basis in page.get('match_basis',[]):
             lines.append('  Match: '+basis['category'].replace('_',' ')+'; recorded role '+basis['role']+('' if basis['original_available'] else '; matching original field unavailable on this bounded page'))

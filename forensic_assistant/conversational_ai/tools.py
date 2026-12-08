@@ -134,7 +134,7 @@ class Tools:
                 continue
             if pointer.startswith('/original_event_data/'):
                 entries.setdefault(pointer.rsplit('/',1)[0],[]).append((i,pointer,value));continue
-            category=semantic_category(pointer)
+            category='source_metadata' if record['source_type']=='mft' and pointer=='/context/volume_root' else semantic_category(pointer)
             if category and value is not None and value!='':groups.setdefault(category,[]).append((i,))
         if event_identity:groups.setdefault('recorded_identity',[]).append(tuple(event_identity))
         for entry in entries.values():
@@ -153,6 +153,7 @@ class Tools:
         # Preserve complete EventData triples and provider/channel/Event ID groups.
         # Substantive original identity precedes repetitive timestamp metadata.
         def priority(group):
+            if pointers[group[0]]=='/context/volume_root':return 0
             if tuple(event_identity)==group:return 1
             if pointers[group[0]].startswith('/original_event_data/'):
                 entry=entries[pointers[group[0]].rsplit('/',1)[0]]
@@ -312,7 +313,7 @@ class Tools:
                 full=bool(__import__('ntpath').dirname(wanted));matches=[]
                 for obj in objects:
                     effective=obj['normalized']
-                    if full and obj['path_kind']=='volume_relative':effective=str(record['context'].get('volume_root') or '').lower()+str(effective)
+                    if full and norm['kind']=='absolute' and obj['path_kind']=='volume_relative':effective=str(record['context'].get('volume_root') or '').lower()+str(effective)
                     if full and effective!=norm['normalized']:continue
                     matches.append(dict(slot=obj['slot'],role=obj['role'],original=obj['original'],category='normalized_path' if full else 'basename_candidate'))
                 self.match_objects[record['id']]=matches[:8]
