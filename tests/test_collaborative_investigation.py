@@ -160,9 +160,25 @@ def test_filename_discovery_explicit_across_families(tmp_path,monkeypatch):
     try:
         # Explicit basename filter does not widen process/path filter semantics.
         i=intent();i['entities']=[dict(artifact='mft',type='object_basename',value='parcel.exe',provenance='Synthetic analyst literal')]
-        answer=a.ask('parcel.exe',structured=i)
-        families={p['artifact'] for p in answer['observations']}
-        assert {'browser','mft'}<=families
+        expected={ids[0],ids[4],ids[5],ids[6]}
+        # Ranked structured intake and systematic natural-language listing both
+        # retain their bounded first pages; completeness is an all-pages invariant.
+        for structured in (True,False):
+            answer=a.ask('parcel.exe',structured=i) if structured else a.ask('Search for the file parcel.exe')
+            assert answer['selection']['mode']==('ranked' if structured else 'listing')
+            collected=[]
+            for _ in range(12):
+                collected.extend(answer['observations'])
+                if not answer.get('more_available'):break
+                answer=a.ask('/more')
+            else:pytest.fail('Cross-family continuation did not terminate')
+            returned=[p['evidence_id'] for p in collected]
+            assert len(returned)==len(set(returned))
+            assert set(returned)==expected
+            assert {'browser','mft','evtx'}=={p['artifact'] for p in collected}
+            browser=next(p for p in collected if p['evidence_id']==ids[5])
+            assert any(b['role']=='download_target' and b['original_available'] for b in browser['match_basis'])
+            assert any(f['value']==r'C:\Lab\parcel.exe' for f in browser['fields'])
         assert s.used['requests']==0
         calls=[e['data']['arguments'] for e in events(s.journal.path) if e['kind']=='tool_attempt' and e['data']['name']=='search_evidence']
         assert calls and all(c.get('evtx_text' if c['artifact']=='evtx' else 'object_basename')=='parcel.exe' for c in calls)
