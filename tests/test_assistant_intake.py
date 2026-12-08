@@ -55,12 +55,12 @@ def test_broad_empty_model_selection_and_direct(tmp_path):
         data=json.loads(messages[1]['content']);captured.append(data)
         assert data['candidates'][0]['value']=='reviewer.exe'
         return reply(json.dumps(v2()))
-    s,path,before=session_for(tmp_path,[classify]);a=Assistant(s)
+    s,path,before=session_for(tmp_path,[classify,reply('Recorded matches, effects unconfirmed.')]);a=Assistant(s)
     try:
         first=a.ask('We suspect reviewer.exe activity during the approved synthetic window. What retained evidence matches?')
         assert first['status']=='matching_indicator_found' and first['observations']
         direct_answer=a.ask('Search for the process reviewer.exe.')
-        assert direct_answer['observations'] and s.used['requests']==1
+        assert direct_answer['observations'] and s.used['requests']==2
         assert not a.context()['selected']  # Several matches: no first-record auto selection.
         assert 'reviewer.exe' in render(direct_answer) and 'EVTX:aaaa' not in render(direct_answer)
     finally:s.close()
@@ -112,7 +112,7 @@ def test_concise_consent_and_exploration_status(tmp_path):
 
 
 def test_rejected_classification_does_not_forget_candidate(tmp_path):
-    s,_,_=session_for(tmp_path,[reply('invalid'),reply(json.dumps(v2()))]);a=Assistant(s)
+    s,_,_=session_for(tmp_path,[reply('invalid'),reply(json.dumps(v2())),reply('Recorded matches; effects unconfirmed.')]);a=Assistant(s)
     try:
         assert a.ask('Suspected reviewer.exe activity')['rejection_category']=='invalid_syntax'
         assert a.context()['candidate_context'][0]['value']=='reviewer.exe'

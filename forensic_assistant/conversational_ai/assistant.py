@@ -10,8 +10,8 @@ from forensic_assistant.ai.provider_diagnostics import ProviderFailure
 
 INTENTS=('corroborate_incident','process_timing','command_line','parent_process','activity_before','activity_after',
          'inspect_original','interpret_evidence','exploratory','summary','clarification','unsupported',
-         'matching_records','recommendations','unsupported_network','unsupported_files','unsupported_persistence')
-QUESTIONS={'matching_records':'Show more matching records.', 'recommendations':'What should I investigate next?', 'process_timing':'When was the recorded activity (if timestamped)?', 'parent_process':'What parent process was recorded (if available)?',
+         'analyst_context','correct_context','elapsed_time','matching_records','recommendations','unsupported_network','unsupported_files','unsupported_persistence')
+QUESTIONS={'elapsed_time':'Compare two recorded timestamps.', 'matching_records':'Show more matching records.', 'recommendations':'What should I investigate next?', 'process_timing':'When was the recorded activity (if timestamped)?', 'parent_process':'What parent process was recorded (if available)?',
            'command_line':'What command line was recorded (if available)?', 'activity_before':'What happened beforehand (requires one timestamp anchor)?',
            'activity_after':'What happened afterward (requires one timestamp anchor)?', 'inspect_original':'Show the original evidence.',
            'interpret_evidence':'What could these observations mean?', 'summary':'Summarize our findings.',
@@ -54,6 +54,9 @@ class Assistant:
         if s.closed or s.suspended:raise Paused('READ_VIEW_UNAVAILABLE')
         if type(question) is not str or not 1<=len(question.encode())<=8192:raise ValueError('Question must be 1..8192 bytes')
         s.started=time.monotonic();start=s.started;before=s.used['requests'];context=self.context();question=redact(question)
+        frontier=s.journal.count
+        baseline=dict(s.used);known=set(s.known);disclosed=set(s.disclosed);retrieval_start=s.worker_seconds;inference_start=s.inference_seconds
+        self.turn_question=question;self.turn_answer=None;origin='unresolved';intent={}
         try:
             from .contracts import check
             check(s.scope,s.scope['case']);s.workspace.bound(s.scope,s.view)
@@ -68,9 +71,24 @@ class Assistant:
                 context['candidate_context']=deepcopy(candidates['items']);context['candidate_question']=question
                 self.save(context)
             origin='model_proposal'
+            if question.startswith('/context '):
+                from .assistant_collaboration import record_context
+                text=question[9:].strip();supersedes=None
+                if text.startswith('replace '):
+                    parts=text.split(' ',2)
+                    if len(parts)!=3:return self.clarify(context,IntakeError('invalid_context','Use /context replace AC# corrected statement'))
+                    _,supersedes,text=parts
+                try:note=record_context(s,context,text,supersedes)
+                except ValueError as exc:return self.clarify(context,IntakeError('invalid_context',str(exc)))
+                origin='explicit_context';intent={'intent':'analyst_context'}
+                return self.finish(context,self.result('analyst_context','recorded_assertion',answer_text='Recorded investigator context '+note['id']+'. This is not forensic verification.',analyst_context_entry=note))
+            if question.startswith('/elapsed '):
+                origin='explicit_time_comparison';intent={'intent':'elapsed_time'}
+                return self.finish(context,self.compare_times(context,question))
             if reference is not None:
                 eid=s.workspace.resolve_reference(reference)
                 if eid is None:return self.clarify(context,IntakeError('invalid_evidence_reference','Unknown record reference in this session. Select a displayed reference.'))
+                if context.get('selected')!=eid:context.pop('pending_context_question',None)
                 context['selected']=eid;context['explicit_selected']=eid
                 intent=dict(contract='assistant-intent-v1',intent='inspect_original',entities=[],evidence_id=eid,time_reference='current_authorized_window',clarification='');origin='analyst_record_selection'
             elif selection is not None:
@@ -95,12 +113,18 @@ class Assistant:
                 message='The requested service is unsupported. Select an available action.' if intent['intent']=='unsupported' else 'Clarify the process, record or time scope. Scope expansion requires a fresh explicit authorization.'
                 return self.finish(context,self.result(intent['intent'],'not_assessable',answer_text=message,limitations=[message]))
             if intent['evidence_id'] is not None:
+                if context.get('selected')!=intent['evidence_id']:context.pop('pending_context_question',None)
                 context['selected']=intent['evidence_id']
                 if origin in ('numbered_selection','analyst_record_selection','explicit_structured'):context['explicit_selected']=intent['evidence_id']
             service=intent['intent'];s.event('assistant_service',dict(service=service,scope=s.scope,arguments=intent))
             t=time.monotonic()
             answer=self.execute(service,intent,context,'/selection' if origin=='analyst_record_selection' or (origin=='numbered_selection' and intent['evidence_id']) else question)
             s.event('assistant_service_timing',dict(service=service,seconds=time.monotonic()-t))
+            if (origin=='model_proposal' and
+                service in ('corroborate_incident','exploratory','command_line','parent_process','process_timing') and answer.get('observations')):
+                from .assistant_collaboration import explain
+                answer.update(explain(s,question,answer.pop('_original_pages',answer['observations']),answer['coverage'],context))
+            answer.pop('_original_pages',None)
             return self.finish(context,answer)
         except KeyboardInterrupt:
             s.pause('ANALYST_CANCELLED');raise Paused('ANALYST_CANCELLED') from None
@@ -109,7 +133,20 @@ class Assistant:
             s.event('assistant_provider_failure',dict(category=exc.category,stage=exc.stage))
             return self.clarify(context,IntakeError('provider_failure','The approved AI provider could not complete the request. No retry or alternate provider was used. You can select a deterministic action.'))
         finally:
-            try:s.event('assistant_turn_timing',dict(seconds=time.monotonic()-start,requests=s.used['requests']-before,usage=s.usage()))
+            try:
+                a=self.turn_answer or {};pages=a.get('observations',[])
+                s.event('assistant_turn_metrics',dict(contract='assistant-turn-metrics-v1',classification=intent.get('intent','unresolved'),routing=origin,service=a.get('service'),
+                    operations=s.used['operations']-baseline['operations'],retrieved_new=len(s.known-known),disclosed_new=len(s.disclosed-disclosed),
+                    records_represented=s.workspace.db.execute('SELECT COUNT(DISTINCT eid) FROM disclosures WHERE event>=?',(frontier,)).fetchone()[0],
+                    original_fields_disclosed=s.workspace.db.execute('SELECT COUNT(DISTINCT eid||char(0)||pointer) FROM field_exposures WHERE event>=?',(frontier,)).fetchone()[0],
+                    originals_returned=sum(len(p.get('fields',[])) for p in pages),derived_returned=len(a.get('derived',[])),
+                    analyst_context_included=a.get('analyst_context_inference_count',0),requests=s.used['requests']-before,
+                    input_tokens=s.used['input_tokens']-baseline['input_tokens'],output_tokens=s.used['output_tokens']-baseline['output_tokens'],
+                    unknown_usage=s.used['unknown_usage']-baseline['unknown_usage'],request_bytes=s.used['request_bytes']-baseline['request_bytes'],
+                    inference_seconds=s.inference_seconds-inference_start,retrieval_seconds=s.worker_seconds-retrieval_start,seconds=time.monotonic()-start,
+                    contextual_question=bool(a.get('context_question')),follow_up_actions=len(a.get('suggestions',[])),
+                    substantive_answer=bool(pages or a.get('derived') or a.get('interpretation'))))
+                s.event('assistant_turn_timing',dict(seconds=time.monotonic()-start,requests=s.used['requests']-before,usage=s.usage()))
             finally:s.charge()
 
     def clarify(self,context,exc):
@@ -123,6 +160,11 @@ class Assistant:
         value.update(extra);return value
 
     def finish(self,context,answer):
+        from .assistant_collaboration import action,context_items
+        answer['question']=getattr(self,'turn_question','')
+        if answer['service']=='summary':answer['pending_context_question']=context.get('pending_context_question')
+        answer.setdefault('question_completeness',dict(status='unsupported_by_current_capability' if answer['status']=='unsupported_capability' else 'partially_answered' if answer.get('observations') or answer.get('derived') else 'inconclusive',authority='Deterministic service coverage, not case completeness'))
+        answer.setdefault('analyst_context',context_items(self.session.workspace,None if answer['service']=='summary' else context.get('selected')))
         ids=list(dict.fromkeys(p['evidence_id'] for p in answer.get('observations',[])))
         if ids and answer['service'] in ('corroborate_incident','exploratory','matching_records'):
             context['evidence_ids']=ids[:4]
@@ -136,7 +178,8 @@ class Assistant:
         if more(context):priority=['matching_records']+priority
         context['suggestions']=list(dict.fromkeys([i for i in priority if i in available]+available))
         if len(context['evidence_ids'])>1:context['suggestions']+=['inspect_original@'+eid for eid in context['evidence_ids']]
-        answer['suggestions']=[dict(intent=i,question=QUESTIONS[i] if '@' not in i else 'Select and inspect matching observation '+str(context['evidence_ids'].index(i.split('@',1)[1])+1)) for i in context['suggestions']]
+        answer['suggestions']=[action(i,QUESTIONS[i] if '@' not in i else 'Select and inspect matching observation '+str(context['evidence_ids'].index(i.split('@',1)[1])+1),context,self.session.scope) for i in context['suggestions']]
+        self.turn_answer=answer
         answer['display_refs']={eid:self.session.workspace.display_reference(eid) for eid in ids}
         answer['selected_ref']=self.session.workspace.display_reference(context.get('selected'))
         answer['record_choices']={eid:self.session.workspace.display_reference(eid) for eid in context['evidence_ids']}
@@ -151,6 +194,15 @@ class Assistant:
     def execute(self,service,intent,context,question):
         s=self.session
         from .assistant_search import begin,continuation,recommendations
+        if service in ('analyst_context','correct_context'):
+            from .assistant_collaboration import record_context,context_items
+            active=context_items(s.workspace,context.get('selected'))['items'];supersedes=None
+            if service=='correct_context':
+                if len(active)!=1:return self.result(service,'not_assessable',answer_text='Select the context ID to correct: /context replace AC# corrected statement',analyst_context={'items':active})
+                supersedes=active[0]['id']
+            note=record_context(s,context,question,supersedes)
+            return self.result(service,'recorded_assertion',answer_text='Recorded investigator context '+note['id']+'. It informs interpretation but does not verify or suppress evidence.',analyst_context_entry=note)
+        if service=='elapsed_time':return self.compare_times(context,question)
         if service=='matching_records':return continuation(self,context)
         if service=='recommendations':return recommendations(self,context)
         if service=='summary':
@@ -170,6 +222,10 @@ class Assistant:
             return self.result(service,'consolidated_findings',search_history=history,search_history_more=history_more,original_indicators=context.get('original_indicators',[]),narrative=context['narrative'],indicators=context['entities'],observations=consolidated['observations'],consolidated=consolidated,chronology=sorted(chronology,key=lambda r:(r['sort_time'],r['evidence_id'],r['field']))[:20],limitations=[consolidated['limitation'],'Chronology orders at most 20 parseable recorded timestamps on this summary page; meanings differ and clock skew is unknown. No causal ordering is established.'])
         if service in ('corroborate_incident','exploratory'):
             indicators=intent['entities'] or context['entities']
+            if any(i['type']=='object_basename' for i in indicators):
+                indicators=[dict(i,artifact=f) for i in indicators for f in (s.scope['families'] if i['type']=='object_basename' else [i['artifact']])]
+                indicators=list({(i['artifact'],i['type'],i['value']):i for i in indicators}.values())
+                if len(indicators)>8:return self.result(service,'not_assessable',answer_text='Select fewer indicators for this bounded cross-family search; no searches were run.')
             if service!='exploratory' and not indicators:return self.result(service,'not_assessable',limitations=['Supply an explicit indicator, or choose exploratory discovery. No broad search was started.'])
             focus=lambda items:[(i['artifact'],i['type'],i['value']) for i in items]
             changed=focus(indicators)!=focus(context['entities']) or service=='exploratory'
@@ -181,6 +237,7 @@ class Assistant:
                 return self.result(service,'search_failed',coverage=brief['searches'],limitations=brief['limitations'],answer_text='The search failed; previous selection and search cursors are preserved.')
             if changed:
                 context['selected']=None;context['explicit_selected']=None;context['inspection_offsets']={}
+                context.pop('pending_context_question',None)
                 s.event('assistant_selection_reset',dict(reason='new_explicit_search_focus'))
             if not context.get('original_indicators') and indicators:context['original_indicators']=deepcopy(indicators)
             context['entities']=indicators
@@ -211,7 +268,7 @@ class Assistant:
                 if page.get('operation_failed'):return self.result(service,'search_failed',limitations=page.get('limitations',[]),answer_text='Original inspection failed; its cursor has not advanced.')
                 if page.get('next_offset') is not None:context['inspection_offsets'][eid]=page['next_offset']
                 else:context['inspection_offsets'][eid]=None
-            else:page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=40))
+            else:page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=12 if service=='interpret_evidence' else 40))
             if page.get('evidence_id'):pages.append(page)
         if service in ('activity_before','activity_after'):
             # Read original timestamp descriptors through ordinary pages; do not guess SI/FN/event slots.
@@ -245,8 +302,9 @@ class Assistant:
             return self.result(service,status,observations=selected[:10],coverage=coverage,limitations=['Five-minute same-host search clamped to approval, then directional timestamp filtering. Bounded candidates may omit matching evidence; not a definitive absence. Timestamp meanings differ and proximity is not causality. At most ten records displayed.'])
         if service=='interpret_evidence':
             if not pages:return self.result(service,'not_assessable',limitations=['Original evidence unavailable.'])
-            text=infer(s,'interpretation',INTERPRET,dict(question=question,limitations=['Partial retained observations only; no causal or successful-execution conclusion follows automatically.']),pages)
-            return self.result(service,'unverified_interpretation',observations=pages,interpretation=text,limitations=['AI interpretation has not been independently verified.'])
+            from .assistant_collaboration import explain
+            return self.result(service,'unverified_interpretation',observations=pages,**explain(s,question,pages,[],context),limitations=['AI interpretation has not been independently verified.'])
+        original_pages=pages
         if service!='inspect_original':
             def relevant(field):
                 key=field['field'].rsplit('/',1)[-1].lower().replace('_','')
@@ -256,9 +314,24 @@ class Assistant:
                 fields=[f for f in page['fields'] if relevant(f)]
                 if fields:selected.append({**page,'fields':fields})
             pages=selected
-        return self.result(service,'recorded_observations' if pages else 'not_assessable',observations=pages,inspection_phase='overview' if question=='/selection' else 'continuation' if question=='/original next' else 'start' if service=='inspect_original' else None,
+        return self.result(service,'recorded_observations' if pages else 'not_assessable',observations=pages,_original_pages=original_pages,inspection_phase='overview' if question=='/selection' else 'continuation' if question=='/original next' else 'start' if service=='inspect_original' else None,
             limitations=['Bounded original fields; missing selected fields are not proof of absence. Timestamp meanings, redaction and truncation remain applicable.',
                 'Parent identity is directly recorded where shown; PID correlation or a complete process tree is not implemented.' if service=='parent_process' else 'Recorded values do not establish intended effects or successful payload execution.'])
 
+    def compare_times(self,context,question):
+        from .assistant_collaboration import elapsed
+        words=question.split();pointers=None
+        if question.startswith('/elapsed '):
+            if len(words) not in (3,5):return self.result('elapsed_time','not_assessable',answer_text='Use /elapsed E# E#, or /elapsed E# /field E# /field for multiple timestamps.')
+            refs=[words[1],words[2] if len(words)==3 else words[3]]
+            ids=[self.session.workspace.resolve_reference(r) for r in refs]
+            if len(words)==5:pointers=[words[2],words[4]]
+        else:ids=context.get('evidence_ids',[])
+        if len(ids)!=2 or any(e is None for e in ids):return self.result('elapsed_time','not_assessable',answer_text='Select two displayed records: /elapsed E# E#. No timestamps were guessed.')
+        pages=[operation(self.session,'preliminary_original',dict(evidence_id=e,limit=40)) for e in ids]
+        try:value=elapsed(pages,pointers)
+        except (ValueError,KeyError) as exc:return self.result('elapsed_time','not_assessable',observations=[p for p in pages if p.get('evidence_id')],answer_text=str(exc),limitations=['No elapsed-time result was established.'])
+        return self.result('elapsed_time','recorded_clock_comparison',observations=pages,derived=[value],
+            answer_text='Second recorded clock minus first: '+value['seconds']+' seconds ('+value['order'].replace('_',' ')+').',limitations=[value['limitation']])
 
 from .assistant_presentation import render

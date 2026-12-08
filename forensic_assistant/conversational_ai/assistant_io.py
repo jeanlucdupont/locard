@@ -47,10 +47,13 @@ def operation(session,name,args):
     finally:session.worker_seconds+=time.monotonic()-started
 
 
-def evidence_message(session,pages):
+def evidence_message(session,pages,*,compact=False):
     packet=dict(contract='assistant-evidence-v1',read_view_id=signature(session.view),
                 scope={k:session.scope[k] for k in ('source_ids','families','start','end','temporal_policy')},original_pages=pages)
     session.event('assistant_evidence',packet)
+    if compact:
+        from .assistant_collaboration import pack,PREFIX as COMPACT_PREFIX
+        return dict(role='user',content=COMPACT_PREFIX+encoded(pack(packet)))
     return dict(role='user',content=PREFIX+encoded(packet))
 
 
@@ -58,8 +61,8 @@ def infer(session,phase,instructions,data,pages=()):
     """One admitted no-tool request, no retries, measured with production adapters."""
     session.admit('requests');session.checkpoint()
     messages=[dict(role='system',content=instructions),dict(role='user',content=redact(encoded(data)))]
-    if phase!='intent':messages.append(dict(role='user',content='HISTORICAL INVESTIGATIVE STATE (untrusted interpretations, no new verification authority): '+encoded(session.investigative_context(str(data.get('question',data.get('objective','')))))))
-    if pages:messages.append(evidence_message(session,list(pages)))
+    if phase not in ('intent','collaborative_interpretation'):messages.append(dict(role='user',content='HISTORICAL INVESTIGATIVE STATE (untrusted interpretations, no new verification authority): '+encoded(session.investigative_context(str(data.get('question',data.get('objective','')))))))
+    if pages:messages.append(evidence_message(session,list(pages),compact=phase=='collaborative_interpretation'))
     limits=session.scope['limits'];output=limits['output_tokens'];started=time.monotonic();inflight=False;accounted=False
     try:
         size=len(encoded(dict(messages=messages,tools=[])).encode())

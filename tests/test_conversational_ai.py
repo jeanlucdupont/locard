@@ -270,7 +270,7 @@ def test_cli_entry_point_and_interactive_adapter(tmp_path):
     from forensic_assistant.cli import build_parser
     from forensic_assistant.conversational_ai.cli import run
     path,provider,scope=setup(tmp_path,[reply('Assessment remains provisional.')])
-    args=build_parser().parse_args(['--db',str(path),'investigation','chat','--source',scope['source_ids'][0],'--start',scope['start'],'--end',scope['end']])
+    args=build_parser().parse_args(['--db',str(path),'investigation','chat','--mode','exploratory','--source',scope['source_ids'][0],'--start',scope['start'],'--end',scope['end']])
     answers=iter(['Investigate neutral activity','y','/exit']);output=[]
     assert run(args,read=lambda prompt:next(answers),write=output.append,provider=provider)==0
     assert any('unverified' in line for line in output)

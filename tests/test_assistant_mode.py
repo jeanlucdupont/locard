@@ -22,7 +22,7 @@ def test_human_multi_turn_and_reconstruction(tmp_path):
         assert 'reviewer.exe document' in json.dumps(messages)
         assert not any(m['role']=='tool' for m in messages)
         return reply('The recorded command references a document; intended effects are not proven.')
-    s,path,before=session_for(tmp_path,[reply(json.dumps(intent(value='reviewer.exe'))),interpret])
+    s,path,before=session_for(tmp_path,[reply(json.dumps(intent(value='reviewer.exe'))),reply('Initial observations; effects unproven.'),interpret])
     a=Assistant(s)
     try:
         first=a.ask('Suspected reviewer.exe activity')
@@ -31,9 +31,9 @@ def test_human_multi_turn_and_reconstruction(tmp_path):
         timing=a.ask('Timing selection',selection=a.context()['suggestions'].index('process_timing')+1)
         assert any(f['timestamp_meaning'] for p in timing['observations'] for f in p['fields'])
         command=a.ask('What command?',structured=intent('command_line',eid=eid))
-        assert 'reviewer.exe document' in json.dumps(command) and s.used['requests']==1
+        assert 'reviewer.exe document' in json.dumps(command) and s.used['requests']==2
         answer=a.ask('What might that do?',structured=intent('interpret_evidence'))
-        assert answer['status']=='unverified_interpretation' and s.used['requests']==2
+        assert answer['status']=='unverified_interpretation' and s.used['requests']==3
         inspected=a.ask('Show originals',structured=intent('inspect_original'))
         assert inspected['observations'] and inspected['observations'][0]['fields']
         summary=a.ask('Summary',structured=intent('summary'))
@@ -117,7 +117,7 @@ def test_no_tool_transport_and_local_measurement(tmp_path):
     from forensic_assistant.conversational_ai.service import Session
     def respond(body):
         assert 'tools' not in body and 'tool_choice' not in body
-        value=wire(reply(json.dumps(intent(value='reviewer.exe'))))
+        value=wire(reply(json.dumps(intent(value='reviewer.exe'))) if 'assistant-intent-v2' in body['messages'][0]['content'] else reply('Original observations, effects unconfirmed.'))
         n=fixture_tokens(fixture_prompt(body));value['usage']=dict(prompt_tokens=n,completion_tokens=40,total_tokens=n+40)
         return value
     path,sid,before=synthetic_case(tmp_path)
@@ -127,7 +127,7 @@ def test_no_tool_transport_and_local_measurement(tmp_path):
         s=Session(scope,client,lambda _:True)
         try:
             answer=Assistant(s).ask('Suspected reviewer.exe activity')
-            assert answer['observations'] and len(server.calls)==1
+            assert answer['observations'] and len(server.calls)==2
             assert s.last_capacity['input_tokens']>0 and s.used['input_tokens']>0
             assert 'no_tools' in s.context_meter.parity  # First request establishes parity; no bypass.
         finally:s.close()
@@ -137,7 +137,8 @@ def test_no_tool_transport_and_local_measurement(tmp_path):
 def test_cli_assistant_selection():
     from forensic_assistant.cli import build_parser
     assert build_parser().parse_args(['investigation','chat','--mode','assistant']).mode=='assistant'
-    assert build_parser().parse_args(['investigation','chat']).mode=='exploratory'
+    assert build_parser().parse_args(['investigation','chat']).mode=='assistant'
+    assert build_parser().parse_args(['investigation','chat','--mode','exploratory']).mode=='exploratory'
 
 
 def test_cli_continues_until_exit(tmp_path):
@@ -148,9 +149,9 @@ def test_cli_continues_until_exit(tmp_path):
     path,sid,_=synthetic_case(tmp_path)
     args=build_parser().parse_args(['--db',str(path),'investigation','chat','--mode','assistant','--source',sid,'--start','2020-01-01T00:00:00Z','--end','2020-01-02T00:00:00Z'])
     reads=iter(['reviewer.exe','y','1','/summary','/exit']);written=[]
-    provider=ScriptedProvider([reply(json.dumps(intent(value='reviewer.exe')))])
+    provider=ScriptedProvider([reply(json.dumps(intent(value='reviewer.exe'))),reply('Observed matching commands; effects unconfirmed.')])
     assert _run(args,read=lambda _:next(reads),write=written.append,provider=provider)==0
-    assert len(provider.calls)==1 and sum('Locard >' in line for line in written)==3
+    assert len(provider.calls)==2 and sum('Locard >' in line for line in written)==3
     assert any('Conversation ended' in line for line in written)
 
 
@@ -212,7 +213,8 @@ def test_retained_assistant_diagnostic_with_mock(tmp_path,bad_first):
             assert not result['checks']['initial_service'] and not result['checks']['corroborated']
             assert result['checks']['direct_search'] and result['checks']['complete_conversation'] and result['checks']['negative_corroboration']
         else:assert all(result['checks'].values()),result
-        assert result['usage']['requests']==6 and len(server.calls)==6
+        expected=7 if bad_first else 8  # Natural discovery and timing now include an interpretation.
+        assert result['usage']['requests']==expected and len(server.calls)==expected
         assert (tmp_path/'conversation.txt').exists() and (tmp_path/'progress.txt').exists()
 
 

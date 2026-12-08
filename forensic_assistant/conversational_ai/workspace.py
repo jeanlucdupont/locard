@@ -169,6 +169,9 @@ class Workspace:
         elif kind=='assistant_search_page':
             db.execute('INSERT INTO assistant_search_pages VALUES (?,?,?)',(seq,d['search_id'],encoded(d)))
             db.executemany('INSERT OR IGNORE INTO assistant_search_seen VALUES (?,?)',[(d['search_id'],eid) for eid in d['evidence_ids']])
+        elif kind=='assistant_analyst_context':
+            from .assistant_collaboration import project_context
+            project_context(self,e)
         elif kind=='assistant_context':
             if d.get('contract')!='assistant-context-v1':raise ValueError('Invalid assistant context')
             db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',('assistant_context',encoded(d)))
@@ -183,7 +186,7 @@ class Workspace:
                     raw=encoded(field)
                     db.execute('INSERT INTO assistant_findings VALUES (?,?,?,?,?,?) ON CONFLICT(eid,pointer,digest) DO UPDATE SET last_event=excluded.last_event',
                         (eid,field['field'],signature(field),raw,seq,seq))
-            for kind,values in (('limitation',d.get('limitations',[])),('interpretation',[d['interpretation']] if d.get('interpretation') else []),('unresolved',[d['answer_text']] if d.get('status') in ('clarification_required','not_assessable','search_failed') and d.get('answer_text') else [])):
+            for kind,values in (('derived',d.get('derived',[])),('limitation',d.get('limitations',[])),('interpretation',[d['interpretation']] if d.get('interpretation') else []),('unresolved',[d['answer_text']] if d.get('status') in ('clarification_required','not_assessable','search_failed') and d.get('answer_text') else [])):
                 for value in values:db.execute('INSERT OR IGNORE INTO assistant_summary_notes VALUES (?,?,?,?)',(signature([kind,value]),kind,encoded(value),seq))
         elif kind=='artifact_availability':
             db.execute('INSERT OR REPLACE INTO meta VALUES (?,?)',('artifact_availability',encoded(d)))
@@ -325,13 +328,15 @@ class Workspace:
         from .preliminary import PREFIX
         from .assistant_io import PREFIX as ASSISTANT_PREFIX
         if type(content) is not str:return None
-        prefix=next((p for p in (PREFIX,ASSISTANT_PREFIX) if content.startswith(p)),None)
+        from .assistant_collaboration import PREFIX as COMPACT_PREFIX,unpack
+        prefix=next((p for p in (PREFIX,ASSISTANT_PREFIX,COMPACT_PREFIX) if content.startswith(p)),None)
         if prefix is None:return None
         try:
             brief=json.loads(content[len(prefix):])
+            if prefix==COMPACT_PREFIX:brief=unpack(brief)
             if type(brief) is not dict or brief.get('contract') not in ('preliminary-investigation-briefing-v1','assistant-evidence-v1'):return None
             return brief if self.meta('briefing:'+signature(brief)) is not None else None
-        except (ValueError,TypeError,RecursionError):return None
+        except (ValueError,TypeError,RecursionError,KeyError,IndexError):return None
 
     def display_reference(self,eid):
         row=self.db.execute('SELECT number FROM assistant_aliases WHERE eid=?',(eid,)).fetchone()

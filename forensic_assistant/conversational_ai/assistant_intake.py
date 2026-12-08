@@ -42,6 +42,7 @@ def extract(text):
         try:datetime.fromisoformat(m[0].replace('Z','+00:00'))
         except ValueError:continue
         add('timestamp',m[0],m.start(),m.end())
+    for m in re.finditer(r'(?<![\w./\\])[-A-Za-z0-9_]+\.(?i:ps1|vbs|js|bat|cmd|zip|msi|dll)(?![\w.])',text):add('filename',m[0],m.start(),m.end())
     for m in re.finditer(r'(?<![\w])(?:[0-9A-Fa-f]{128}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{32})(?![\w.])',text):add('hash',m[0],m.start(),m.end())
     for m in re.finditer(r'(?<![\w:.])(?:[0-9A-Fa-f]*:[0-9A-Fa-f:.]+|\d{1,3}(?:\.\d{1,3}){3})(?![\w:]|\.[0-9])',text):
         value=m[0].rstrip('.')
@@ -58,12 +59,14 @@ def extract(text):
 def mapped(candidate,scope,intent=None):
     kind=candidate['type'];value=candidate['value']
     # Supported mapping is intentionally small. Do not invent hash/domain retrieval.
-    choices={'executable':('evtx','process'),'path':('mft','path'),'registry':('registry','registry_key'),'url':('browser','url'),'ip':('evtx','ip')}
+    choices={'filename':('mft','object_basename'),'executable':('evtx','process'),'path':('mft','path'),'registry':('registry','registry_key'),'url':('browser','url'),'ip':('evtx','ip')}
     if kind=='path':
         if intent in ('process_timing','command_line','parent_process'):choices['path']=('evtx','process')
         else:raise IntakeError('ambiguous_candidate','I identified a full path. Process identity and file activity are different searches. Ask a process timing/command question, or use an explicit file search; no unrelated search was substituted.')
     if kind not in choices:raise IntakeError('unsupported_mapping','I identified '+kind.replace('_',' ')+', but this assistant has no unambiguous search mapping for it. Select a supported operation or clarify its meaning.')
     artifact,field=choices[kind]
+    if kind=='filename':
+        artifact=next((f for f in scope['families']),artifact)
     if artifact not in scope['families']:raise IntakeError('authorization_limitation','The applicable artifact family is outside the approved scope. A new authorization is required.')
     item=dict(artifact=artifact,type=field,value=value,provenance='Explicit investigator literal')
     intake(value,dict(mode='directed',indicators=[item]),scope)
@@ -89,7 +92,13 @@ unsupported_network: process Internet/connection attribution; unsupported_files:
 unsupported_persistence: whether this process established persistence. These services are NOT implemented.
 unsupported: other unavailable capability; clarification: ambiguous entity or requested time expansion.
 Use selected record for "it"; no ID needed when selected. Leave candidate_ids empty for record follow-ups.
-Never invent filters, evidence, tools or permission. One intent only.'''
+Never invent filters, evidence, tools or permission. One intent only.
+exploratory also covers broad suspicious-activity questions without known indicators; return initial findings, not an autonomous loop.
+analyst_context: operational information or an answer to the pending contextual question, NOT a retrieval request.
+correct_context: explicit correction of prior investigator context, never an inferred change of forensic evidence.
+elapsed_time: exact difference between two recorded timestamps; selection ambiguity is handled deterministically.
+Use interpret_evidence for whether selected observations establish successful execution; use summary to summarize what we know.
+For context, corrections, elapsed_time, and exploratory, leave candidate_ids empty. Do not route contextual statements to searches.'''
 
 
 def resolve_v2(value,candidates,refs,scope,intents):
@@ -109,8 +118,8 @@ def resolve_v2(value,candidates,refs,scope,intents):
         if len(candidates)==1:selected=candidates
         elif len(candidates)>1:raise IntakeError('ambiguous_candidate','I identified multiple indicators. Which one should I investigate?')
         else:raise IntakeError('missing_information','No explicit supported indicator is available. Supply one, or choose exploratory discovery.')
-    if any(c['type']=='timestamp' and c.get('origin')=='current_question' for c in candidates):raise IntakeError('authorization_limitation','I identified a timestamp. Clarify its meaning and the requested window; the approved window has not changed.')
+    if value['intent'] not in ('analyst_context','correct_context') and any(c['type']=='timestamp' and c.get('origin')=='current_question' for c in candidates):raise IntakeError('authorization_limitation','I identified a timestamp. Clarify its meaning and the requested window; the approved window has not changed.')
     if len(selected)>1:raise IntakeError('ambiguous_candidate','I identified multiple indicators. Please choose one before this search.')
-    entities=[mapped(c,scope,value['intent']) for c in selected] if value['intent'] not in ('clarification','unsupported','unsupported_network','unsupported_files','unsupported_persistence','summary','recommendations','matching_records') else []
+    entities=[mapped(c,scope,value['intent']) for c in selected] if value['intent'] not in ('clarification','unsupported','unsupported_network','unsupported_files','unsupported_persistence','summary','recommendations','matching_records','analyst_context','correct_context','elapsed_time','exploratory') else []
     return dict(contract='assistant-intent-v1',intent=value['intent'],entities=entities,evidence_id=refs.get(ref),time_reference='current_authorized_window',
         clarification='Please clarify the intended observation, service or authorized time scope.' if value['intent']=='clarification' else 'This investigative service is unsupported.' if value['intent']=='unsupported' else '')

@@ -71,7 +71,7 @@ def run(directory,client,timeout=180,output_tokens=2048,request_budget=12,live_p
         deterministic_no_inference=all(r['requests']==0 for r in answers if r['selection'] is not None or r.get('reference') is not None or r['question'].startswith('Search for the process ')),
         interpretation_received=bool(interpretation),negative_corroboration=bool(answers and any(r['answer']['status']=='matching_evidence_not_found' and 'absent-fixture' in r['question'] for r in answers)))
     requests=[e for e in events(s.journal.path) if e['kind'] in ('provider_attempt','provider_response','assistant_turn_timing','assistant_service_timing','assistant_provider_timing','assistant_candidates','assistant_intent','assistant_intent_rejected')]
-    checks['interpretation_originals']=any(e['kind']=='provider_attempt' and e['data'].get('phase')=='interpretation' and 'reviewer.exe document' in json.dumps(e['data']['messages']) for e in requests)
+    checks['interpretation_originals']=any(e['kind']=='provider_attempt' and e['data'].get('phase') in ('interpretation','collaborative_interpretation') and 'reviewer.exe document' in json.dumps(e['data']['messages']) for e in requests)
     (root/'requests-and-timings.json').write_text(json.dumps(requests,indent=2),encoding='utf-8')
     return dict(mode='assistant',outcome='COMPLETED' if not failure else 'DIAGNOSTIC_STOPPED',failure=failure,checks=checks,
         journal=str(s.journal.path),manual_scope=str(root/'manual-scope.json'),usage=s.used,elapsed_seconds=time.monotonic()-started,

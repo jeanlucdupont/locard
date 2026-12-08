@@ -29,6 +29,11 @@ def render(answer,*,technical=False,all_actions=False):
         for eid,alias in refs.items():
             if alias:prose=prose.replace(eid,alias)
         lines.append(prose)
+    if answer.get('interpretation_failure'):lines.append('AI interpretation unavailable ('+answer['interpretation_failure']+'); original observations retained. No retry was made.')
+    if answer.get('interpretation'):lines.append('AI interpretation and answer status are unverified; citations do not prove entailment.')
+    for item in answer.get('analyst_context',{}).get('items',[]):lines.append('Investigator context '+item['id']+' (unverified): '+item['statement'])
+    if answer.get('pending_context_question'):lines.append('Unanswered context question: '+answer['pending_context_question'])
+    if answer.get('context_question'):lines.append('Context question: '+answer['context_question']+' You may answer naturally, use /context, or continue investigating.')
     if answer.get('narrative'):lines.append('Incident (investigator assertion): '+answer['narrative'])
     if answer.get('indicators'):lines.append('Supplied indicators: '+', '.join(e['value'] for e in answer['indicators']))
     if answer.get('chronology'):

@@ -38,7 +38,7 @@ def classify(session,question,context,*,force_model=False):
             if any(e['value']==fresh[0]['value'] for e in context.get('entities',[])):
                 return empty('matching_records'),'direct_registered_question'
     data=dict(question=question,candidates=current,selected=session.workspace.display_reference(context.get('selected')),
-        evidence_refs=list(refs),search_active=bool(context.get('search_id')),supported_intents=INTENTS,
+        pending_context_question=context.get('pending_context_question'),evidence_refs=list(refs),search_active=bool(context.get('search_id')),supported_intents=INTENTS,
         authorized={k:session.scope[k] for k in ('start','end','families','temporal_policy')})
     session.event('assistant_routing_context',data)
     raw=infer(session,'intent',CLASSIFY,data)

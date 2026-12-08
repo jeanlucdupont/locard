@@ -347,3 +347,6 @@ report-bundles/
 
 !scripts/diagnose_local_parity.py
 !docs/LOCARD_6_199_LOCAL_CONTEXT_PARITY_BOOTSTRAP.md
+
+!scripts/diagnose_collaborative.py
+!docs/LOCARD_6_200_COLLABORATIVE_INVESTIGATION.md

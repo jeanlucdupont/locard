@@ -8,7 +8,7 @@ from forensic_assistant.terminal import safe_span_text
 
 def configure(commands):
     p=commands.add_parser('conversation-chat',help='Converse with an evidence-using AI investigator')
-    p.add_argument('--mode',choices=('assistant','exploratory'),default='exploratory',help='Assistant answers one human-led question at a time; exploratory preserves autonomous tool use')
+    p.add_argument('--mode',choices=('assistant','exploratory'),default='assistant',help='Assistant answers one human-led question at a time; exploratory preserves autonomous tool use')
     p.add_argument('--verbose',action='store_true',help='Show technical assistant authorization and operation details')
     p.add_argument('--preliminary',choices=('exploratory','directed'),help='Deterministic preparation before the first AI request; optional, not a rigid tool workflow')
     p.add_argument('--indicator',action='append',default=[],help='Directed intake JSON: artifact, type, value, provenance; repeat up to eight')
@@ -46,7 +46,7 @@ def _run(args,read=None,write=None,provider=None):
     if provider.provider_name=='local' and not hasattr(provider,'_conversation_local'):
         write('Local conversation requires --local-endpoint and --local-model for an already running tool-capable llama.cpp server. No model is started or downloaded.');return 2
     if provider.provider_name not in ('openai','local'):raise ValueError('Conversational provider unsupported; no automatic fallback.')
-    assistant_mode=getattr(args,'mode','exploratory')=='assistant'
+    assistant_mode=getattr(args,'mode','assistant')=='assistant'
     if assistant_mode and (getattr(args,'preliminary',None) or getattr(args,'indicator',None)):raise ValueError('Assistant intake uses the narrative; preliminary/indicator flags belong to exploratory mode')
     write('Locard â€” Interactive forensic assistant' if assistant_mode else 'Locard Conversational Investigator')
     write('Provider: '+safe_span_text(provider.provider_name)+' | Model: '+safe_span_text(provider.model_name))
@@ -111,7 +111,7 @@ def _run(args,read=None,write=None,provider=None):
         assistant=Assistant(session);last_answer=None
     write('Controls: /status, /summary, /exit; Ctrl+C interrupts active work; completed work is retained. Natural language changes priorities.')
     write('Notebook session: '+session.journal.id)
-    if assistant_mode:write('Controls: /more, /select E#, /original [next] (full fields), /details (last result), /actions, /summary [next], /status, /exit.')
+    if assistant_mode:write('Controls: /more, /select E#, /original [next] (full fields), /details (last result), /actions, /summary [next], /context [replace AC#] statement, /elapsed E# E#, /status, /exit.')
     try:
         while True:
             if question in ('/exit','/cancel'):
