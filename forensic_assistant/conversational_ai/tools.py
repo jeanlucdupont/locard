@@ -182,8 +182,9 @@ class Tools:
                 result['fields'].remove(field);result['fields_omitted']+=1
         for field in result['fields']:field['basis']='deterministic derived field' if field['field'].startswith('/detail/userassist/') else 'retained record field'
         result['categories_present']=sorted({semantic_category(f['field']) or 'recorded_identity' for f in result['fields']})
-        from .assistant_objectives import observation_semantics
+        from .assistant_objectives import observation_semantics,selection_signals
         result['observation_semantics']=observation_semantics(record)
+        result['selection_signals']=selection_signals(record)
         result['limitations'].append('Selection is bounded and noncontiguous; use show_evidence offset=0 for ordinary complete pagination. Categories are presentation labels, not forensic conclusions.')
         return result
 

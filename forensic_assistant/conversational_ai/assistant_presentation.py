@@ -1,5 +1,6 @@
 """Answer-first projection only; never mutate authoritative service results."""
 import json
+import re
 from forensic_assistant.terminal import safe_span_text
 
 HEADINGS={'command_line':'Recorded command line:', 'process_timing':'Recorded times (timestamp meanings preserved):',
@@ -11,6 +12,14 @@ def render(answer,*,technical=False,all_actions=False):
     if technical:return safe_span_text(json.dumps(answer,ensure_ascii=False,indent=2))
     service=answer['service'];pages=answer.get('observations',[]);refs=answer.get('display_refs',{})
     def ref(eid):return refs.get(eid) or 'Unaliased record (use /details)'
+    def prose(text):
+        text=str(text)
+        for eid,alias in sorted(refs.items(),key=lambda pair:-len(pair[0])):
+            if alias:text=text.replace(eid,alias)
+        for pointer in sorted({f['field'] for p in pages for f in p.get('fields',[])},key=len,reverse=True):
+            label=pointer.rsplit('/',1)[-1].replace('_',' ')
+            text=re.sub(r'(?<![\w:])'+re.escape(pointer)+r'(?![\w/])',lambda _:label,text)
+        return text
     headline=answer.get('answer_text')
     if not headline:
         if service in ('activity_before','activity_after'):
@@ -24,19 +33,15 @@ def render(answer,*,technical=False,all_actions=False):
             headline={'parent_process':'No recorded parent identity was returned in the examined fields.','command_line':'No recorded command line was returned in the examined fields.','process_timing':'No unambiguous recorded time was returned in the examined fields.'}[service]
         else:headline=HEADINGS.get(service,answer['status'].replace('_',' ').capitalize())
     lines=['Locard > '+headline]
-    if answer.get('interpretation'):
-        prose=answer['interpretation']
-        for eid,alias in refs.items():
-            if alias:prose=prose.replace(eid,alias)
-        lines.append(prose)
+    if answer.get('interpretation'):lines.append(prose(answer['interpretation']))
     if answer.get('interpretation_failure'):lines.append('AI interpretation unavailable ('+answer['interpretation_failure']+'); original observations retained. No retry was made.')
     if answer.get('interpretation'):lines.append('AI interpretation and answer status are unverified; citations do not prove entailment.')
     for item in answer.get('analyst_context',{}).get('items',[]):lines.append('Investigator context '+item['id']+' (unverified): '+item['statement'])
     if answer.get('pending_context_question'):lines.append('Unanswered context question: '+answer['pending_context_question'])
     if answer.get('context_question'):lines.append('Context question: '+answer['context_question']+' You may answer naturally, use /context, or continue investigating.')
-    if answer.get('narrative'):lines.append('Incident (investigator assertion): '+answer['narrative'])
-    if answer.get('indicators'):lines.append('Supplied indicators: '+', '.join(e['value'] for e in answer['indicators']))
-    if answer.get('chronology'):
+    if answer.get('narrative'):lines.append('Original investigative input: '+answer['narrative'])
+    if answer.get('indicators'):lines.append('Supplied indicators: '+', '.join(dict.fromkeys(e['value'] for e in answer['indicators'])))
+    if answer.get('chronology') and not pages:
         lines.append('Recorded chronology (clock order only):')
         lines.extend('  '+r['value']+' — '+r['meaning']+' ['+ref(r['evidence_id'])+']' for r in answer['chronology'])
     selection=answer.get('selection',{})
@@ -90,13 +95,13 @@ def render(answer,*,technical=False,all_actions=False):
     if consolidated:
         if consolidated.get('notes_omitted_for_bytes'):lines.append(str(consolidated['notes_omitted_for_bytes'])+' additional notes omitted by the summary byte limit; retained in the journal.')
         for kind,title in [('interpretation','AI interpretations — unverified'),('unresolved','Unresolved questions'),('limitation','Recorded coverage limitations')]:
-            if consolidated['notes'][kind]:lines.append(title);lines.extend('  '+str(v) for v in consolidated['notes'][kind])
+            if consolidated['notes'][kind]:lines.append(title);lines.extend('  '+prose(v) for v in dict.fromkeys(str(v) for v in consolidated['notes'][kind]))
         if consolidated.get('next_offset') is not None:lines.append('Additional findings available: /summary next')
-    if answer.get('original_indicators'):lines.append('Original indicators: '+', '.join(e['value'] for e in answer['original_indicators']))
+    if answer.get('original_indicators'):lines.append('Original indicators: '+', '.join(dict.fromkeys(e['value'] for e in answer['original_indicators'])))
     if answer.get('search_history'):
         lines.append('Search history (returned records, not proof of absence):')
         for h in answer['search_history']:
-            lines.append('  '+', '.join(i['value'] for i in h['indicators'])+'  -  '+str(len(h['evidence_ids']))+' displayed on this page'+('; further pages available' if h['more'] else '; no further page recorded'))
+            lines.append('  '+', '.join(dict.fromkeys(i['value'] for i in h['indicators']))+'  -  '+str(len(h['evidence_ids']))+' displayed on this page'+('; further pages available' if h['more'] else '; no further page recorded'))
         if answer.get('search_history_more'):lines.append('Additional search history retained in journal; summary history capped at 80 pages / 16 KiB.')
     if answer.get('recommendations'):
         for label,values in answer['recommendations'].items():
@@ -118,6 +123,12 @@ def render(answer,*,technical=False,all_actions=False):
         if len(actions)>5 and not all_actions:lines.append('/actions shows all available actions; /summary, /status, /exit remain available.')
     if records:
         lines.append('Matching records — select a reference:')
-        lines.extend('/select '+str(answer.get('record_choices',{}).get(v['intent'].split('@',1)[1],'record')) for i,v in records)
+        lines.extend(str(i)+'. '+ref(v['intent'].split('@',1)[1])+' - '+v['question'] if answer.get('history_choices') else '/select '+str(answer.get('record_choices',{}).get(v['intent'].split('@',1)[1],'record')) for i,v in records)
     if pages:lines.append('/original shows full original fields and identity; /details shows coverage and technical details.')
-    return safe_span_text('\n'.join(lines))
+    seen=set();output=[]
+    for line in lines:
+        warning=line.startswith(('Search coverage','Coverage is','Limitation:','Additional limitations:','A search failed'))
+        if warning and line in seen:continue
+        if warning:seen.add(line)
+        output.append(line)
+    return safe_span_text('\n'.join(output))

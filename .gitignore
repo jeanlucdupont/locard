@@ -353,3 +353,5 @@ report-bundles/
 
 !scripts/diagnose_routing_retrieval.py
 !docs/LOCARD_6_201_INVESTIGATIVE_ROUTING_AND_RETRIEVAL.md
+!scripts/diagnose_conversational_continuity.py
+!docs/LOCARD_6_202_CONVERSATIONAL_CONTINUITY.md

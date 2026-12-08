@@ -56,7 +56,7 @@ class Assistant:
         s.started=time.monotonic();start=s.started;before=s.used['requests'];context=self.context();question=redact(question)
         frontier=s.journal.count
         baseline=dict(s.used);known=set(s.known);disclosed=set(s.disclosed);retrieval_start=s.worker_seconds;inference_start=s.inference_seconds
-        self.turn_question=question;self.turn_answer=None;origin='unresolved';intent={}
+        self.turn_question=question;self.turn_answer=None;self.turn_history=None;self.turn_reasoning=False;origin='unresolved';intent={}
         try:
             from .contracts import check
             check(s.scope,s.scope['case']);s.workspace.bound(s.scope,s.view)
@@ -100,7 +100,19 @@ class Assistant:
             else:
                 from .assistant_routing import classify,compatible
                 try:
-                    intent,origin=classify(s,question,context)
+                    from .assistant_history import resolve
+                    self.turn_history=resolve(s,question,context)
+                    if self.turn_history:
+                        origin='historical_reference'
+                        s.event('assistant_history_resolution',self.turn_history)
+                        if self.turn_history['outcome']!='resolved':
+                            return self.finish(context,self.result('historical_reference','ambiguous',history_choices=self.turn_history['choices'],
+                                answer_text='Which earlier observation do you mean?' if self.turn_history['choices'] else 'I could not resolve that reference from retained originals. Describe the process, event or file; no summary was substituted.',
+                                limitations=['Choices are bounded; narrow the description if the intended observation is not listed.']))
+                        from .assistant_routing import empty
+                        intent=empty(self.turn_history['service']);intent['evidence_id']=self.turn_history['evidence_id'];origin='historical_reference'
+                        intent['entities']=self.turn_history.get('entities',[])
+                    else:intent,origin=classify(s,question,context)
                     compatible(question,intent,context,origin)
                     s.event('assistant_routing_compatibility',dict(intent=intent['intent'],accepted=True))
                 except IntakeError as exc:return self.clarify(context,exc)
@@ -115,12 +127,13 @@ class Assistant:
             if intent['evidence_id'] is not None:
                 if context.get('selected')!=intent['evidence_id']:context.pop('pending_context_question',None)
                 context['selected']=intent['evidence_id']
-                if origin in ('numbered_selection','analyst_record_selection','explicit_structured','direct_registered_question'):context['explicit_selected']=intent['evidence_id']
+                if origin in ('numbered_selection','analyst_record_selection','explicit_structured','direct_registered_question','historical_reference'):context['explicit_selected']=intent['evidence_id']
+            self.turn_reasoning=origin in ('model_proposal','direct_interpretation_request','historical_reference')
             service=intent['intent'];s.event('assistant_service',dict(service=service,scope=s.scope,arguments=intent))
             t=time.monotonic()
             answer=self.execute(service,intent,context,'/selection' if origin=='analyst_record_selection' or (origin=='numbered_selection' and intent['evidence_id']) else question)
             s.event('assistant_service_timing',dict(service=service,seconds=time.monotonic()-t))
-            if (origin in ('model_proposal','direct_interpretation_request') and
+            if ((origin in ('model_proposal','direct_interpretation_request') or (origin=='historical_reference' and service=='corroborate_incident')) and
                 service in ('corroborate_incident','exploratory','command_line','parent_process','process_timing') and answer.get('observations')):
                 from .assistant_collaboration import explain
                 answer.update(explain(s,question,answer.pop('_original_pages',answer['observations']),answer['coverage'],context,search_summary={k:answer.get(k) for k in ('selection','availability','status')}))
@@ -144,6 +157,10 @@ class Assistant:
                     input_tokens=s.used['input_tokens']-baseline['input_tokens'],output_tokens=s.used['output_tokens']-baseline['output_tokens'],
                     unknown_usage=s.used['unknown_usage']-baseline['unknown_usage'],request_bytes=s.used['request_bytes']-baseline['request_bytes'],
                     inference_seconds=s.inference_seconds-inference_start,retrieval_seconds=s.worker_seconds-retrieval_start,seconds=time.monotonic()-start,
+                    historical_resolution=(self.turn_history or {}).get('outcome'),historical_selected=a.get('historical_selected',1 if (self.turn_history or {}).get('outcome')=='resolved' else 0),historical_included=a.get('historical_included',0),
+                    subject_types=sorted({i['type'] for i in intent.get('entities',[])}),subject_count=len({i['value'] for i in intent.get('entities',[])}),
+                    original_fields_omitted=sum(p.get('fields_omitted',0) for p in pages),availability=a.get('availability',json.loads(s.workspace.meta('artifact_availability') or '{}')),
+                    contextual_question_classification='unverified_model_context_request' if a.get('context_question') else 'none',
                     contextual_question=bool(a.get('context_question')),follow_up_actions=len(a.get('suggestions',[])),
                     substantive_answer=bool(pages or a.get('derived') or a.get('interpretation'))))
                 s.event('assistant_turn_timing',dict(seconds=time.monotonic()-start,requests=s.used['requests']-before,usage=s.usage()))
@@ -186,7 +203,15 @@ class Assistant:
         if len(context['evidence_ids'])>1:context['suggestions']+=['inspect_original@'+eid for eid in context['evidence_ids']]
         answer['suggestions']=[action(i,QUESTIONS[i] if '@' not in i else 'Select and inspect matching observation '+str(context['evidence_ids'].index(i.split('@',1)[1])+1),context,self.session.scope) for i in context['suggestions']]
         self.turn_answer=answer
-        answer['display_refs']={eid:self.session.workspace.display_reference(eid) for eid in ids}
+        if answer.get('history_choices'):
+            context['suggestions']=['interpret_evidence@'+v['evidence_id'] for v in answer['history_choices']]
+            answer['suggestions']=[action(service,'Examine '+choice['description'],context,self.session.scope) for service,choice in zip(context['suggestions'],answer['history_choices'])]
+        alias_ids=set(ids)|{v['evidence_id'] for v in answer.get('history_choices',[])}
+        # Include aliases referenced in historical prose without mutating that prose.
+        if answer.get('consolidated'):
+            prose=json.dumps(answer['consolidated'].get('notes',{}))
+            alias_ids.update(row['eid'] for row in self.session.workspace.db.execute('SELECT eid FROM assistant_aliases') if row['eid'] in prose)
+        answer['display_refs']={eid:self.session.workspace.display_reference(eid) for eid in alias_ids}
         answer['selected_ref']=self.session.workspace.display_reference(context.get('selected'))
         answer['record_choices']={eid:self.session.workspace.display_reference(eid) for eid in context['evidence_ids']}
         answer.setdefault('more_available',more(context))
@@ -241,7 +266,10 @@ class Assistant:
             changed=True
             # Do not mutate selection until deterministic preparation succeeds.
 
-            brief=prepare(s,intake(question,dict(mode='exploratory' if service=='exploratory' else 'directed',indicators=indicators),s.scope))
+            from .assistant_history import relevant
+            retained=relevant(s,indicators) if self.turn_reasoning and service=='corroborate_incident' else []
+            brief=prepare(s,intake(question,dict(mode='exploratory' if service=='exploratory' else 'directed',indicators=indicators),s.scope),retained_candidates=retained)
+            history_ids={v['evidence_id'] for v in retained}
             pages=brief['original_pages']
             if not pages and any(isinstance(v,dict) and v.get('operation') for v in brief['limitations']):
                 return self.result(service,'search_failed',coverage=brief['searches'],limitations=brief['limitations'],answer_text='The search failed; previous selection and search cursors are preserved.')
@@ -253,7 +281,7 @@ class Assistant:
             context['entities']=indicators
             if not pages:context['evidence_ids']=[]
             begin(s,context,brief)
-            return self.result(service,('evidence_discovered' if service=='exploratory' else 'matching_indicator_found') if pages else 'matching_evidence_not_found',indicators=indicators,observations=pages,coverage=brief['searches'],availability=brief['availability'],selection=brief['selection'],search_counts=dict(retrieved=brief['selection']['candidates'],hydrated=brief['selection']['hydrated'],displayed=len(pages),total_matches=None,ai_disclosed_by_service=0),
+            return self.result(service,('evidence_discovered' if service=='exploratory' else 'matching_indicator_found') if pages else 'matching_evidence_not_found',historical_selected=min(len(retained),4),historical_included=sum(p['evidence_id'] in history_ids for p in pages),indicators=indicators,observations=pages,coverage=brief['searches'],availability=brief['availability'],selection=brief['selection'],search_counts=dict(retrieved=brief['selection']['candidates'],hydrated=brief['selection']['hydrated'],displayed=len(pages),total_matches=None,ai_disclosed_by_service=0),
                 reported_observations=[dict(text=question,status='not_assessable',reason='Indicator matches do not validate the narrative or establish execution/causality.')],
                 limitations=brief['limitations']+['Matches concern recorded indicators only. Missing matches under bounded search do not prove absence. No semantic contradiction was established.'])
         key=lambda items:[(i['artifact'],i['type'],i['value']) for i in items]
@@ -264,8 +292,10 @@ class Assistant:
             context['evidence_ids']=ids[:4]
         selected=intent['evidence_id'] or context.get('selected')
         ids=[selected] if selected else context['evidence_ids']
+        comparison=(self.turn_history or {}).get('comparison')
+        if comparison and service=='interpret_evidence':ids=list(dict.fromkeys([comparison,*ids]))
         if not ids:return self.result(service,'not_assessable',limitations=['No selected original evidence. Corroborate an indicator first.'])
-        if len(ids)>1 and service in ('activity_before','activity_after','inspect_original','interpret_evidence'):
+        if len(ids)>1 and not comparison and service in ('activity_before','activity_after','inspect_original','interpret_evidence'):
             return self.result(service,'ambiguous',ambiguities=ids,limitations=['Several observations match. Use /select with a displayed E# reference before this operation.'])
         pages=[]
         for eid in ids[:4]:
@@ -278,7 +308,7 @@ class Assistant:
                 if page.get('operation_failed'):return self.result(service,'search_failed',limitations=page.get('limitations',[]),answer_text='Original inspection failed; its cursor has not advanced.')
                 if page.get('next_offset') is not None:context['inspection_offsets'][eid]=page['next_offset']
                 else:context['inspection_offsets'][eid]=None
-            else:page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=12 if service=='interpret_evidence' else 40))
+            else:page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=40))
             if page.get('evidence_id'):pages.append(page)
         if service in ('activity_before','activity_after'):
             # Read original timestamp descriptors through ordinary pages; do not guess SI/FN/event slots.
@@ -313,14 +343,15 @@ class Assistant:
         if service=='interpret_evidence':
             if not pages:return self.result(service,'not_assessable',limitations=['Original evidence unavailable.'])
             from .assistant_collaboration import explain
-            return self.result(service,'unverified_interpretation',observations=pages,**explain(s,question,pages,[],context),limitations=['AI interpretation has not been independently verified.'])
+            return self.result(service,'unverified_interpretation',observations=pages,historical_included=len(pages) if self.turn_history else 0,**explain(s,question,pages,[],context,search_summary={'availability':json.loads(s.workspace.meta('artifact_availability') or '{}'),'retrieval':'selected originals; no new population search'}),limitations=['AI interpretation has not been independently verified.'])
         original_pages=pages
         if service!='inspect_original':
             def relevant(field):
-                key=field['field'].rsplit('/',1)[-1].lower().replace('_','')
+                key=event_names.get(field['field'].rsplit('/',1)[0],field['field'].rsplit('/',1)[-1].lower().replace('_',''))
                 return bool(field.get('timestamp_meaning')) if service=='process_timing' else 'commandline' in key if service=='command_line' else 'parent' in key
             selected=[]
             for page in pages:
+                event_names={f['field'].rsplit('/',1)[0]:str(f['value']).lower().replace(' ','') for f in page['fields'] if f['field'].startswith('/original_event_data/') and f['field'].endswith('/name')}
                 fields=[f for f in page['fields'] if relevant(f)]
                 if fields:selected.append({**page,'fields':fields})
             pages=selected

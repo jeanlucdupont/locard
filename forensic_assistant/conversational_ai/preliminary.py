@@ -56,7 +56,7 @@ def publish(session,brief):
     return dict(role='user',content=encode(brief))
 
 
-def prepare(session,info):
+def prepare(session,info,*,retained_candidates=()):
     from .service import Paused
     start=time.monotonic();summaries=[];pools=[];candidates=[];pages=[];limitations=[];operation_ids=[];hydrated=0
     available=json.loads(session.workspace.meta('artifact_availability') or '{}')
@@ -125,6 +125,12 @@ def prepare(session,info):
         evaluated=next((coverage[k] for k in ('records_processed','evaluated_candidates','candidates_evaluated','examined') if type(coverage.get(k)) is int),None)
         status('discovery result',candidates=len(pools[-1]),evaluated=evaluated)
     try:
+        retained_pages={}
+        for prior in retained_candidates[:4]:
+            page=run('preliminary_original',dict(evidence_id=prior['evidence_id'],limit=40))
+            if page is not None:
+                retained_pages[prior['evidence_id']]=page;pools.append([prior['evidence_id']]);candidates.append(('retained_original',page))
+        session.event('assistant_memory_selection',dict(candidates=len(retained_candidates),selected=len(retained_pages),prior_disclosure=[v['disclosure'] for v in retained_candidates[:4]],omitted=max(0,len(retained_candidates)-4)))
         for source in session.scope['source_ids']:
             if info['mode']=='directed':
                 for indicator in info['indicators']:
@@ -152,7 +158,7 @@ def prepare(session,info):
         selected,reasons=rank_candidates(candidates)
         session.event('preliminary_selection',dict(candidate_ids=selected,selected_ids=selected[:4],selection='signal/feature/substantive-field priority, stable evidence-ID ties',reasons=reasons,omitted_ids=selected[4:],limit=4))
         for eid in selected[:4]:
-            page=run('preliminary_original',dict(evidence_id=eid,limit=12))
+            page=retained_pages.get(eid) or run('preliminary_original',dict(evidence_id=eid,limit=12))
             if page is not None:hydrated+=1
             if page is not None and page['fields']:pages.append(page)
             elif page is not None:limitations.append(dict(evidence_id=eid,reason='No supported substantive fields selected; ordinary original pages remain available.'))

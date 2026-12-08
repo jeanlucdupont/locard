@@ -58,11 +58,13 @@ def rank_candidates(candidates):
     scores={}
     for name,row in candidates:
         eid=row['evidence_id']
-        signal=2 if row.get('kind')=='recorded_security_alert' else 1 if row.get('locard_rule_matches') else 0
-        features=len(row.get('features',[]))
+        signals=row.get('selection_signals',{})
+        signal=2 if row.get('kind')=='recorded_security_alert' or signals.get('registered_security_event') else 1 if row.get('locard_rule_matches') else 0
+        features=len(row.get('features',signals.get('features',[])))
         fields=row.get('original_fields',row.get('fields',[]))
-        substantive=sum(f.get('value') not in (None,'') for f in fields)
-        score=(signal,features,substantive)
+        command=signals.get('command_available',False) or any('command' in f.get('field','').lower() and f.get('value') for f in fields)
+        substantive=len({f.get('field','').rsplit('/',1)[-1] for f in fields if f.get('value') not in (None,'')})
+        score=(signal,int(bool(command)),features,substantive)
         if eid not in scores or score>scores[eid]['score']:
             scores[eid]=dict(score=score,service=name,reason='recorded signal, registered execution features, substantive fields; not a verdict')
     ordered=sorted(scores,key=lambda eid:(tuple(-v for v in scores[eid]['score']),eid))
@@ -86,7 +88,8 @@ def field_priority(pointer, family):
     """Order original descriptors, never synthesize or rewrite their values."""
     key=pointer.rsplit('/',1)[-1].lower().replace('_','').replace(' ','')
     if key in ('filename','name','reconstructedpath','path','targetpath','downloadpath','keypath','valuename','valuedata','value','filesize'):return 0
-    if key in ('commandline','processcommandline','scriptblock','scriptblocktext','processname','image','executable','newprocessname','hostapplication','process','processimage','imagepath','action','rule','rulename','threatname'):return 0
+    if key in ('targetcommandline','parentcommandline','commandline','processcommandline','scriptblock','scriptblocktext'):return -1
+    if key in ('processname','image','executable','newprocessname','hostapplication','process','processimage','imagepath','action','actionname','rule','ruleid','rulename','id','threatname','detectionuser','user','targetuser'):return 0
     if key in ('url','referrer','tabreferrerurl','siteurl','state','statename','pathstatus','parentprocessname','parentimage','processid','parentprocessid','subjectusername','user'):return 1
     if key=='timestamputc':return 2
     if key in ('original','originalvalue','encoding','precision','normalizationstatus','slot','evidenceid','attributesjson'):return 9
@@ -105,3 +108,16 @@ def observation_semantics(record):
     if family=='prefetch':return MEANINGS['historical_execution_indicator']
     if family in ('mft','registry','browser'):return 'Recorded artifact metadata; matching an executable name does not establish execution.'
     return 'Recorded reference or telemetry; execution and successful effects are not established by a match.'
+
+
+def selection_signals(record):
+    """Registered original-record features; selection metadata is not a verdict."""
+    from forensic_assistant.detections.discovery import DEFENDER,DEFENDER_CHANNEL,DEFENDER_EVENTS
+    from forensic_assistant.detections.execution_features import features
+    commands=[record.get('command_line')]
+    commands.extend(v.get('value') for v in record.get('original_event_data',[]) if 'commandline' in str(v.get('name') or '').replace(' ','').casefold())
+    commands=[v for v in commands if isinstance(v,str) and v]
+    found=set()
+    for command in commands:found.update(features(command,record.get('process_name'),record.get('parent_process_name'))['features'])
+    return dict(registered_security_event=(record.get('provider'),record.get('channel'))==(DEFENDER,DEFENDER_CHANNEL) and record.get('event_id') in DEFENDER_EVENTS,
+                command_available=bool(commands),features=sorted(found),qualification='Registered selection features, not maliciousness or completed execution.')
