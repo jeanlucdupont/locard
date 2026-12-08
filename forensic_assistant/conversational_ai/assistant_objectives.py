@@ -87,7 +87,7 @@ def applicable(pages):
 def field_priority(pointer, family):
     """Order original descriptors, never synthesize or rewrite their values."""
     key=pointer.rsplit('/',1)[-1].lower().replace('_','').replace(' ','')
-    if key in ('filename','name','reconstructedpath','path','targetpath','downloadpath','keypath','valuename','valuedata','value','filesize'):return 0
+    if key in ('filename','name','reconstructedpath','path','targetpath','downloadpath','keypath','valuename','valuedata','value','filesize','allocated','directory','pathstatus'):return 0
     if key in ('targetcommandline','parentcommandline','commandline','processcommandline','scriptblock','scriptblocktext'):return -1
     if key in ('processname','image','executable','newprocessname','hostapplication','process','processimage','imagepath','action','actionname','rule','ruleid','rulename','id','threatname','detectionuser','user','targetuser'):return 0
     if key in ('url','referrer','tabreferrerurl','siteurl','state','statename','pathstatus','parentprocessname','parentimage','processid','parentprocessid','subjectusername','user'):return 1

@@ -135,9 +135,12 @@ def explain(session,question,pages,coverage,context,derived=(),search_summary=No
         # Historical free-prose models remain interpretable, but cannot set status or pending actions.
         v=dict(answer=raw if not raw.lstrip().startswith(('{','[')) else 'AI explanation structure was invalid; original observations remain available.',status='inconclusive',context_question=None)
         session.event('assistant_explanation_format',dict(status='unstructured_or_invalid',retry=False))
-    context['pending_context_question']=v['context_question']
+    old=context.get('pending_context_question')
+    normalized=lambda value:' '.join((value or '').casefold().split()).rstrip('.?!')
+    repeated=bool(old and v['context_question'] and normalized(old)==normalized(v['context_question']))
+    if v['context_question']:context['pending_context_question']=v['context_question']
     return dict(interpretation=v['answer'],question_completeness=dict(status=v['status'],authority='Unverified model assessment'),
-                context_question=v['context_question'],analyst_context=analyst,analyst_context_inference_count=len(analyst['items']))
+                context_question=None if repeated else v['context_question'],context_question_suppressed=repeated,analyst_context=analyst,analyst_context_inference_count=len(analyst['items']))
 
 
 def elapsed(pages,pointers=None):

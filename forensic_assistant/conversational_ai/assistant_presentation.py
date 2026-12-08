@@ -10,7 +10,7 @@ HEADINGS={'command_line':'Recorded command line:', 'process_timing':'Recorded ti
 
 def render(answer,*,technical=False,all_actions=False):
     if technical:return safe_span_text(json.dumps(answer,ensure_ascii=False,indent=2))
-    service=answer['service'];pages=answer.get('observations',[]);refs=answer.get('display_refs',{})
+    service=answer['service'];pages=answer.get('observations',[])+answer.get('historical_observations',[]);refs=answer.get('display_refs',{})
     def ref(eid):return refs.get(eid) or 'Unaliased record (use /details)'
     def prose(text):
         text=str(text)
@@ -33,6 +33,7 @@ def render(answer,*,technical=False,all_actions=False):
             headline={'parent_process':'No recorded parent identity was returned in the examined fields.','command_line':'No recorded command line was returned in the examined fields.','process_timing':'No unambiguous recorded time was returned in the examined fields.'}[service]
         else:headline=HEADINGS.get(service,answer['status'].replace('_',' ').capitalize())
     lines=['Locard > '+headline]
+    for subject in answer.get('subject_choices',[]):lines.append('  Candidate file: '+subject['value']+' (retained original; specify the intended path)')
     if answer.get('interpretation'):lines.append(prose(answer['interpretation']))
     if answer.get('interpretation_failure'):lines.append('AI interpretation unavailable ('+answer['interpretation_failure']+'); original observations retained. No retry was made.')
     if answer.get('interpretation'):lines.append('AI interpretation and answer status are unverified; citations do not prove entailment.')
@@ -50,12 +51,18 @@ def render(answer,*,technical=False,all_actions=False):
     unavailable=[k for k,v in answer.get('availability',{}).items() if v=='unavailable']
     if unavailable:lines.append('Unavailable evidence families: '+', '.join(unavailable))
     for search in answer.get('coverage',[]):
+        if search.get('failure_code')=='TOOL_REJECTED':lines.append('Search rejected by tool validation; no absence conclusion. Exact diagnostics: /details')
         if search.get('operation_failed') or search.get('status')=='failed':lines.append('A search failed; no absence conclusion is possible. See /details.')
         coverage=search.get('coverage',{})
         incomplete=search.get('status')=='incomplete' or any(coverage.get(k) is False for k in ('complete','analysis_complete','counts_complete'))
         if incomplete:lines.append('Search coverage is incomplete; additional observations may remain.')
     for page in pages:
+        if page in answer.get('historical_observations',[]):lines.append('Earlier observation — context, not a new filesystem match:')
         lines.append(ref(page['evidence_id'])+' — '+str(page.get('artifact','retained observation')))
+        if page.get('match_basis_omitted'):lines.append('  Some match metadata omitted by the bounded result size; no additional match meaning is inferred.')
+        for basis in page.get('match_basis',[]):
+            lines.append('  Match: '+basis['category'].replace('_',' ')+'; recorded role '+basis['role']+('' if basis['original_available'] else '; matching original field unavailable on this bounded page'))
+        if page.get('artifact')=='prefetch' and any('referenc' in b['role'] for b in page.get('match_basis',[])):lines.append('  A Prefetch referenced file is not evidence that this file itself executed.')
         fields=page.get('fields',[]);displayed=[]
         if page.get('observation_semantics'):lines.append('  '+page['observation_semantics'])
         substantive=False
@@ -83,6 +90,7 @@ def render(answer,*,technical=False,all_actions=False):
             if field in displayed:continue
             displayed.append(field)
             label=pointer.rsplit('/',1)[-1].replace('_',' ')
+            if pointer.startswith('/objects/') and pointer.endswith('/original'):label='Matching recorded object'
             if pointer.startswith('/original_event_data/') and names:label=str(names[0])
             substantive=True
             value=str(field['value']);flags=[k for k in ('truncated','redacted') if field.get(k)]
@@ -92,6 +100,11 @@ def render(answer,*,technical=False,all_actions=False):
         if not substantive:lines.append('  Identifying fields unavailable on this page; inspect /original.')
         for stamp in page.get('directional_timestamps',[]):lines.append('  Recorded time: '+str(stamp.get('timestamp_utc'))+' — '+str(stamp.get('meaning') or stamp.get('source') or 'Unknown meaning'))
     consolidated=answer.get('consolidated')
+    for comparison in answer.get('derived',[]):
+        if comparison.get('contract')=='assistant-clock-difference-v1':
+            lines.append('Recorded clock difference: '+comparison['seconds']+' seconds (second minus first).')
+            for support in comparison['supports']:lines.append('  '+ref(support['evidence_id'])+': '+support['timestamp_meaning'])
+            lines.append('  '+comparison['limitation'])
     if consolidated:
         if consolidated.get('notes_omitted_for_bytes'):lines.append(str(consolidated['notes_omitted_for_bytes'])+' additional notes omitted by the summary byte limit; retained in the journal.')
         for kind,title in [('interpretation','AI interpretations — unverified'),('unresolved','Unresolved questions'),('limitation','Recorded coverage limitations')]:
@@ -107,6 +120,7 @@ def render(answer,*,technical=False,all_actions=False):
         for label,values in answer['recommendations'].items():
             lines.append(label.replace('_',' ').capitalize()+':');lines.extend('  '+v for v in values)
     if answer.get('more_available'):lines.append('More matching records available: /more (bounded page, no AI disclosure).')
+    if service in ('file_evidence','matching_records') and answer.get('search_counts',{}).get('total_matches') is None:lines.append('Total matching population is unknown; no extra count query was run.')
     if service=='inspect_original' and pages and answer.get('inspection_phase')!='overview':lines.append('Further original fields: /original next' if pages[0].get('next_offset') is not None else 'End of this original page; use /original to inspect from the beginning.')
     if answer.get('selected_ref'):lines.append('Current record: '+answer['selected_ref'])
     limitations=list(dict.fromkeys(v if isinstance(v,str) else json.dumps(v,sort_keys=True) for v in answer.get('limitations',[])))
@@ -127,7 +141,7 @@ def render(answer,*,technical=False,all_actions=False):
     if pages:lines.append('/original shows full original fields and identity; /details shows coverage and technical details.')
     seen=set();output=[]
     for line in lines:
-        warning=line.startswith(('Search coverage','Coverage is','Limitation:','Additional limitations:','A search failed'))
+        warning=line.startswith(('Search coverage','Coverage is','Limitation:','Additional limitations:','A search failed','Search rejected'))
         if warning and line in seen:continue
         if warning:seen.add(line)
         output.append(line)

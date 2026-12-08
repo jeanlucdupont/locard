@@ -164,7 +164,9 @@ def test_filename_discovery_explicit_across_families(tmp_path,monkeypatch):
         families={p['artifact'] for p in answer['observations']}
         assert {'browser','mft'}<=families
         assert s.used['requests']==0
-        assert all(c['arguments'].get('object_basename')=='parcel.exe' for c in answer['coverage'])
+        calls=[e['data']['arguments'] for e in events(s.journal.path) if e['kind']=='tool_attempt' and e['data']['name']=='search_evidence']
+        assert calls and all(c.get('evtx_text' if c['artifact']=='evtx' else 'object_basename')=='parcel.exe' for c in calls)
+        assert not any(e['kind']=='tool_failure' for e in events(s.journal.path))
     finally:s.close()
 
 

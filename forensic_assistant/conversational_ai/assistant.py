@@ -10,7 +10,7 @@ from forensic_assistant.ai.provider_diagnostics import ProviderFailure
 
 INTENTS=('corroborate_incident','process_timing','command_line','parent_process','activity_before','activity_after',
          'inspect_original','interpret_evidence','exploratory','summary','clarification','unsupported',
-         'analyst_context','correct_context','elapsed_time','matching_records','recommendations','unsupported_network','unsupported_files','unsupported_persistence')
+         'analyst_context','correct_context','elapsed_time','matching_records','recommendations','unsupported_network','unsupported_files','unsupported_persistence','file_evidence')
 QUESTIONS={'elapsed_time':'Compare two recorded timestamps.', 'matching_records':'Show more matching records.', 'recommendations':'What should I investigate next?', 'process_timing':'When was the recorded activity (if timestamped)?', 'parent_process':'What parent process was recorded (if available)?',
            'command_line':'What command line was recorded (if available)?', 'activity_before':'What happened beforehand (requires one timestamp anchor)?',
            'activity_after':'What happened afterward (requires one timestamp anchor)?', 'inspect_original':'Show the original evidence.',
@@ -100,6 +100,11 @@ class Assistant:
             else:
                 from .assistant_routing import classify,compatible
                 try:
+                    from .assistant_files import plan,execute as acquire
+                    file_plan=plan(s,question,context)
+                    if file_plan is not None:
+                        origin='question_bound_acquisition';intent={'intent':'file_evidence','entities':[]}
+                        return self.finish(context,acquire(self,file_plan,context,question))
                     from .assistant_history import resolve
                     self.turn_history=resolve(s,question,context)
                     if self.turn_history:
@@ -161,6 +166,8 @@ class Assistant:
                     subject_types=sorted({i['type'] for i in intent.get('entities',[])}),subject_count=len({i['value'] for i in intent.get('entities',[])}),
                     original_fields_omitted=sum(p.get('fields_omitted',0) for p in pages),availability=a.get('availability',json.loads(s.workspace.meta('artifact_availability') or '{}')),
                     contextual_question_classification='unverified_model_context_request' if a.get('context_question') else 'none',
+                    acquisition_objective=a.get('acquisition',{}).get('objective'),subject_resolution=a.get('acquisition',{}).get('subject',{}).get('resolution'),
+                    artifact_constraint=a.get('acquisition',{}).get('constraint'),search_status=a.get('status'),derived_comparisons=len(a.get('derived',[])),
                     contextual_question=bool(a.get('context_question')),follow_up_actions=len(a.get('suggestions',[])),
                     substantive_answer=bool(pages or a.get('derived') or a.get('interpretation'))))
                 s.event('assistant_turn_timing',dict(seconds=time.monotonic()-start,requests=s.used['requests']-before,usage=s.usage()))
@@ -183,7 +190,7 @@ class Assistant:
         answer.setdefault('question_completeness',dict(status='unsupported_by_current_capability' if answer['status']=='unsupported_capability' else 'partially_answered' if answer.get('observations') or answer.get('derived') else 'inconclusive',authority='Deterministic service coverage, not case completeness'))
         answer.setdefault('analyst_context',context_items(self.session.workspace,None if answer['service']=='summary' else context.get('selected')))
         ids=list(dict.fromkeys(p['evidence_id'] for p in answer.get('observations',[])))
-        if ids and answer['service'] in ('corroborate_incident','exploratory','matching_records'):
+        if ids and answer['service'] in ('corroborate_incident','exploratory','matching_records','file_evidence'):
             context['evidence_ids']=ids[:4]
             if not context.get('explicit_selected'):context['selected']=ids[0] if len(ids)==1 else None
         if context.get('explicit_selected'):context['selected']=context['explicit_selected']
@@ -195,18 +202,22 @@ class Assistant:
         chosen=[context['selected']] if context.get('selected') else context['evidence_ids']
         available=list(dict.fromkeys(v for eid in chosen for v in context.get('record_services',{}).get(eid,['inspect_original','interpret_evidence','summary']))) if chosen else ['exploratory','summary']
         available+=['recommendations']
+        from .assistant_files import related
+        if context.get('selected') and len(related(self.session,context['selected'],script=True))==1:available+=['file_evidence']
+        if answer['service']=='command_line':available=[v for v in available if v!='command_line']
         from .assistant_search import more
         if more(context):available+=['matching_records']
         priority=['interpret_evidence','parent_process','process_timing','activity_after','inspect_original'] if answer['service']=='command_line' else ['command_line','process_timing','parent_process','interpret_evidence','inspect_original'] if context.get('selected') else ['process_timing','command_line','summary']
         if more(context):priority=['matching_records']+priority
         context['suggestions']=list(dict.fromkeys([i for i in priority if i in available]+available))
         if len(context['evidence_ids'])>1:context['suggestions']+=['inspect_original@'+eid for eid in context['evidence_ids']]
-        answer['suggestions']=[action(i,QUESTIONS[i] if '@' not in i else 'Select and inspect matching observation '+str(context['evidence_ids'].index(i.split('@',1)[1])+1),context,self.session.scope) for i in context['suggestions']]
+        answer['suggestions']=[action(i,('Investigate filesystem records for the referenced script.' if i=='file_evidence' else QUESTIONS[i]) if '@' not in i else 'Select and inspect matching observation '+str(context['evidence_ids'].index(i.split('@',1)[1])+1),context,self.session.scope) for i in context['suggestions']]
         self.turn_answer=answer
         if answer.get('history_choices'):
             context['suggestions']=['interpret_evidence@'+v['evidence_id'] for v in answer['history_choices']]
             answer['suggestions']=[action(service,'Examine '+choice['description'],context,self.session.scope) for service,choice in zip(context['suggestions'],answer['history_choices'])]
         alias_ids=set(ids)|{v['evidence_id'] for v in answer.get('history_choices',[])}
+        alias_ids.update(v['evidence_id'] for v in answer.get('historical_observations',[]))
         # Include aliases referenced in historical prose without mutating that prose.
         if answer.get('consolidated'):
             prose=json.dumps(answer['consolidated'].get('notes',{}))
@@ -224,6 +235,9 @@ class Assistant:
 
     def execute(self,service,intent,context,question):
         s=self.session
+        if service=='file_evidence':
+            from .assistant_files import plan,execute
+            return execute(self,plan(s,question,context,force=True),context,question)
         from .assistant_search import begin,continuation,recommendations
         if service in ('analyst_context','correct_context'):
             from .assistant_collaboration import record_context,context_items
@@ -259,6 +273,7 @@ class Assistant:
             if any(i['type']=='object_basename' for i in indicators):
                 indicators=[dict(i,artifact=f) for i in indicators for f in (s.scope['families'] if i['type']=='object_basename' else [i['artifact']])]
                 indicators=list({(i['artifact'],i['type'],i['value']):i for i in indicators}.values())
+                indicators=[dict(i,type='evtx_text') if i['type']=='object_basename' and i['artifact']=='evtx' else i for i in indicators]
                 if len(indicators)>8:return self.result(service,'not_assessable',answer_text='Select fewer indicators for this bounded cross-family search; no searches were run.')
             if service!='exploratory' and not indicators:return self.result(service,'not_assessable',limitations=['Supply an explicit indicator, or choose exploratory discovery. No broad search was started.'])
             # Every admitted search starts fresh selection/cursors, even for a

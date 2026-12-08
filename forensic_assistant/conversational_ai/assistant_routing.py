@@ -58,6 +58,12 @@ def classify(session,question,context,*,force_model=False):
 def compatible(question,intent,context,origin):
     """A retained candidate is not a new search instruction. No general prose entailment claim."""
     if origin!='model_proposal':return
+    import re
+    explicit='mft' if re.search(r'\b(filesystem|file system|mft)\b',question,re.I) else 'browser' if re.search(r'\bbrowser\b',question,re.I) else 'prefetch' if re.search(r'\bprefetch\b',question,re.I) else None
+    if explicit and intent['intent']=='matching_records' and (not context.get('entities') or any(e['artifact']!=explicit for e in context['entities'])):
+        raise IntakeError('incompatible_artifact_constraint','The proposed continuation does not match the requested artifact family. No unrelated continuation was executed.')
+    if explicit and intent.get('entities') and any(e['artifact']!=explicit for e in intent['entities']):
+        raise IntakeError('incompatible_artifact_constraint','The proposed service discarded the explicit artifact constraint. No substitute operation was executed.')
     fresh=extract(question)['items']
     previous={e['value'] for e in context.get('entities',[])}
     new=[c for c in fresh if c['value'] not in previous]

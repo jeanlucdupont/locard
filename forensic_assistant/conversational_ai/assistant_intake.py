@@ -21,7 +21,7 @@ def extract(text):
         found.append(dict(id='C'+str(len(found)+1),type=kind,value=value,start=start,end=end,origin='current_question'))
     # Quotes preserve spaces. Unquoted paths with spaces remain explicitly ambiguous.
     patterns=[('registry',r'(?i)(?:HKEY_(?:LOCAL_MACHINE|CURRENT_USER|CLASSES_ROOT|USERS|CURRENT_CONFIG)|HKLM|HKCU|HKCR|HKU|HKCC)\\[^\r\n"\'<>|,;]+'),
-              ('path',r'(?:[A-Za-z]:\\|\\\\)[^\r\n"\'<>|,;]+')]
+              ('path',r'(?:[A-Za-z]:[\\/]|\\\\)[^\r\n"\'<>|,;]+')]
     for m in re.finditer(r'(["\'])([^\r\n]+?)\1',text):
         value=m[2]
         kind=next((k for k,p in patterns if re.fullmatch(p,value)),None)
@@ -42,7 +42,7 @@ def extract(text):
         try:datetime.fromisoformat(m[0].replace('Z','+00:00'))
         except ValueError:continue
         add('timestamp',m[0],m.start(),m.end())
-    for m in re.finditer(r'(?<![\w./\\])[-A-Za-z0-9_]+\.(?i:ps1|vbs|js|bat|cmd|zip|msi|dll)(?![\w.])',text):add('filename',m[0],m.start(),m.end())
+    for m in re.finditer(r'(?<![\w./\\])[-A-Za-z0-9_]+\.(?i:ps1|vbs|vbe|js|jse|bat|cmd|wsf|wsc|py|zip|msi|dll|txt|pdf|docx?|csv|json|sys|bin|lnk)(?!\w|\.\w)',text):add('filename',m[0],m.start(),m.end())
     for m in re.finditer(r'(?<![\w])(?:[0-9A-Fa-f]{128}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{32})(?![\w.])',text):add('hash',m[0],m.start(),m.end())
     for m in re.finditer(r'(?<![\w:.])(?:[0-9A-Fa-f]*:[0-9A-Fa-f:.]+|\d{1,3}(?:\.\d{1,3}){3})(?![\w:]|\.[0-9])',text):
         value=m[0].rstrip('.')

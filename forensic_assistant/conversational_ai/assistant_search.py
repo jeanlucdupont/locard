@@ -19,6 +19,7 @@ def begin(session,context,brief):
         nested=recorded.get('content_search',recorded.get('object_search',{}))
         cursors.append(dict(tool=row['tool'],cursor_key=cursor_key,arguments=args,next_offset=nested.get('next_cursor') if cursor_key!='offset' else recorded.get('next_offset'),pending=[eid for eid in found if eid not in shown]))
     context['search_id']=sid;context['search_cursors']=cursors
+    context['file_listing']=brief.get('selection',{}).get('mode')=='listing'
     context['search_population']=[p['evidence_id'] for p in brief['original_pages']]
     session.event('assistant_search_page',dict(search_id=sid,indicators=context['entities'],initial=True,
         evidence_ids=context['search_population'],coverage=brief['searches'],more=more(context)))
@@ -50,7 +51,7 @@ def continuation(assistant,context):
         while pending and len(pages)<3:
             eid=pending[0]
             if s.workspace.db.execute('SELECT 1 FROM assistant_search_seen WHERE search_id=? AND eid=?',(context['search_id'],eid)).fetchone():pending.pop(0);continue
-            page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=12))
+            page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=40 if context.get('file_listing') else 12))
             if page.get('operation_failed'):failed=True;break
             pending.pop(0)
             if page.get('evidence_id'):pages.append(page)

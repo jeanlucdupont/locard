@@ -355,3 +355,5 @@ report-bundles/
 !docs/LOCARD_6_201_INVESTIGATIVE_ROUTING_AND_RETRIEVAL.md
 !scripts/diagnose_conversational_continuity.py
 !docs/LOCARD_6_202_CONVERSATIONAL_CONTINUITY.md
+!scripts/diagnose_question_acquisition.py
+!docs/LOCARD_6_203_QUESTION_DRIVEN_EVIDENCE_ACQUISITION.md

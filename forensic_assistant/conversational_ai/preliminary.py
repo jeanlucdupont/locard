@@ -56,7 +56,7 @@ def publish(session,brief):
     return dict(role='user',content=encode(brief))
 
 
-def prepare(session,info,*,retained_candidates=()):
+def prepare(session,info,*,retained_candidates=(),listing=False):
     from .service import Paused
     start=time.monotonic();summaries=[];pools=[];candidates=[];pages=[];limitations=[];operation_ids=[];hydrated=0
     available=json.loads(session.workspace.meta('artifact_availability') or '{}')
@@ -85,7 +85,17 @@ def prepare(session,info,*,retained_candidates=()):
             seconds=session.scope['limits']['tool_seconds'];remaining=session.remaining()
             if remaining!=float('inf'):seconds=min(seconds,remaining) if seconds is not None else remaining
             with Activity(session.emit,'Preliminary '+name,interval=session.progress_interval):
-                result=session.worker.call(name,effective,seconds=seconds)
+                from .investigative_state import retained_result
+                reused=retained_result(session.workspace,session.journal.path,name,effective,session.scope,session.view) if listing and name=='search_evidence' else None
+                if reused:
+                    for r in reused['result'].get('records',[]):
+                        last=session.workspace.db.execute("SELECT a.arguments FROM actions a JOIN action_evidence e ON a.id=e.action WHERE a.tool='search_evidence' AND e.eid=? ORDER BY a.sequence DESC LIMIT 1",(r['evidence_id'],)).fetchone()
+                        if last and json.loads(last[0])!=effective:reused=None;break
+                if reused:
+                    result=dict(result=reused['result'],evidence_state=session.view)
+                    session.used['retained_results_reused']+=1
+                    session.event('assistant_search_reuse',dict(original_operation=reused['original_operation'],original_event=reused['original_event']))
+                else:result=session.worker.call(name,effective,seconds=seconds)
             if result['evidence_state']!=session.view:raise ValueError('READ_VIEW_CHANGED')
             value=result['result'];ids={r['evidence_id'] for r in [*value.get('records',[]),*value.get('omitted_candidates',[])]}
             if value.get('evidence_id'):ids.add(value['evidence_id'])
@@ -113,7 +123,7 @@ def prepare(session,info,*,retained_candidates=()):
     def discover(name,args):
         value=run(name,args)
         if value is None:
-            summaries.append(dict(operation=operation_ids[-1],tool=name,arguments=args,status='failed',coverage={},next_offset=None));return
+            summaries.append(dict(operation=operation_ids[-1],tool=name,arguments=args,status='failed',failure_code=limitations[-1].get('reason') if limitations and isinstance(limitations[-1],dict) else 'WORKER_FAILURE',coverage={},next_offset=None));return
         summaries.append(dict(operation=operation_ids[-1],tool=name,arguments=args,coverage={k:v for k,v in value.get('coverage',{}).items() if v is None or type(v) in (bool,int,float)},next_offset=value.get('next_offset'),categories=value.get('categories',[])[:8],full_qualifications='memory actions for this operation; complete coverage concerns supported retained evidence only'))
         rows=[*value.get('records',[]),*value.get('omitted_candidates',[])]
         pools.append([r['evidence_id'] for r in rows]);candidates.extend((name,r) for r in rows)
@@ -137,9 +147,9 @@ def prepare(session,info,*,retained_candidates=()):
                     if available.get(indicator['artifact'])=='unavailable':
                         limitations.append(dict(artifact=indicator['artifact'],reason='Relevant evidence family unavailable; search not performed.'));continue
                     discover('search_evidence',dict(source_id=source,artifact=indicator['artifact'],limit=3,**{indicator['type']:indicator['value']}))
-                    if indicator['type']=='process_exact' and indicator['artifact']=='evtx' and indicator['value'].casefold()=='powershell.exe':
+                    if not listing and indicator['type']=='process_exact' and indicator['artifact']=='evtx' and indicator['value'].casefold()=='powershell.exe':
                         discover('search_evidence',dict(source_id=source,artifact='evtx',powershell='recorded',limit=3))
-                    if indicator['type']=='process_exact' and indicator['artifact'] in ('evtx','prefetch'):
+                    if not listing and indicator['type']=='process_exact' and indicator['artifact'] in ('evtx','prefetch'):
                         discover('discover_execution_behaviors',dict(source_id=source,artifact=indicator['artifact'],executable=indicator['value'],limit=3,presentation='compact'))
             else:
                 for family in session.scope['families']:
@@ -156,9 +166,10 @@ def prepare(session,info,*,retained_candidates=()):
         # Rank candidates already returned by approved services, never infer a verdict.
         from .assistant_objectives import rank_candidates
         selected,reasons=rank_candidates(candidates)
+        if listing:selected=sorted({eid for pool in pools for eid in pool})
         session.event('preliminary_selection',dict(candidate_ids=selected,selected_ids=selected[:4],selection='signal/feature/substantive-field priority, stable evidence-ID ties',reasons=reasons,omitted_ids=selected[4:],limit=4))
         for eid in selected[:4]:
-            page=retained_pages.get(eid) or run('preliminary_original',dict(evidence_id=eid,limit=12))
+            page=retained_pages.get(eid) or run('preliminary_original',dict(evidence_id=eid,limit=40 if listing else 12))
             if page is not None:hydrated+=1
             if page is not None and page['fields']:pages.append(page)
             elif page is not None:limitations.append(dict(evidence_id=eid,reason='No supported substantive fields selected; ordinary original pages remain available.'))
@@ -168,7 +179,7 @@ def prepare(session,info,*,retained_candidates=()):
         status('preliminary partial');raise
     status('briefing preparation')
     brief=dict(contract='preliminary-investigation-briefing-v1',intake=info,read_view_id=signature(session.view),availability=available,
-        searches=summaries,original_pages=pages,selection=dict(candidates=len(set(e for p in pools for e in p)),hydrated=hydrated,included=len(pages),omitted_for_capacity=0,omitted_for_selection=max(0,len(selected)-4)),
+        searches=summaries,original_pages=pages,selection=dict(mode='listing' if listing else 'ranked',candidates=len(set(e for p in pools for e in p)),hydrated=hydrated,included=len(pages),omitted_for_capacity=0,omitted_for_selection=max(0,len(selected)-4)),
         limitations=limitations+['Selected original fields, not exhaustive examination. Discovery heuristics are leads, not verdicts. Analyst hypotheses are unverified. No causal, contradictory or corroborating conclusion is inferred merely from matching records. Timestamp meanings and out-of-window context must be preserved. Use memory and original pages for omitted evidence.'])
     # Presentation cap only, never a total investigation quota. Omit complete
     # worker results so the exposure digest still matches the retained result.
@@ -176,7 +187,7 @@ def prepare(session,info,*,retained_candidates=()):
     cap=min(16000,session.scope['limits']['request_bytes']//3)
     brief['searches_performed']=len(summaries);brief['searches_omitted']=0
     if len(encode(brief).encode())>cap:
-        brief['searches']=[dict(operation=s['operation'],tool=s['tool'],coverage=s['coverage'],status=s.get('status'),content_search=s.get('content_search'),next_offset=s['next_offset'],details='memory actions') for s in summaries]
+        brief['searches']=[dict(operation=s['operation'],tool=s['tool'],coverage=s['coverage'],status=s.get('status'),failure_code=s.get('failure_code'),content_search=s.get('content_search'),next_offset=s['next_offset'],details='memory actions') for s in summaries]
         while len(encode(brief).encode())>cap and len(brief['searches'])>4:
             brief['searches'].pop();brief['searches_omitted']+=1
         brief['limitations'].append('Full search arguments and qualifications remain in memory actions; automatic metadata reduced for original fields.')

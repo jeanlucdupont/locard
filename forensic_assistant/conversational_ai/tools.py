@@ -42,6 +42,7 @@ class Tools:
     def __init__(self,db,scope,*,profile=None,read_view=None):
         self.db,self.scope=db,scope;self.profile=profile
         self.known=set();self.disclosed={}
+        self.match_objects={}
         from forensic_assistant.detections.execution_cache import PopulationCache
         self.population_cache=PopulationCache(read_view,scope) if read_view is not None else None
         self.computation=None
@@ -158,7 +159,16 @@ class Tools:
                 name=next((v for _,p,v in entry if p.endswith('/name')),'')
                 return field_priority('/'+name,record['source_type'])
             return field_priority(pointers[group[0]],record['source_type'])
-        ordered=sorted((g for values in groups.values() for g in values),key=lambda g:(priority(g),g[0]))
+        matched=[];basis=[]
+        for match in getattr(self,'match_objects',{}).get(record['id'],[]):
+            matching=[i for i,p in pointers.items() if p==match['pointer']] if 'pointer' in match else [i for i,p in pointers.items() if p.startswith('/objects/') and p.endswith('/original') and original_values[i]==match['original']]
+            members=[]
+            for i in matching:
+                stem=pointers[i].rsplit('/',1)[0]
+                members.extend(j for j,p in pointers.items() if p in (stem+'/original',stem+'/role',stem+'/slot',pointers[i]) or (pointers[i].startswith('/original_event_data/') and p in (stem+'/name',stem+'/ordinal')))
+            if members:matched.append(tuple(members))
+            basis.append(dict(category=match['category'],role=match['role'],slot=match['slot'],original_fields=[pointers[i] for i in matching],original_available=bool(matching)))
+        ordered=matched+sorted((g for values in groups.values() for g in values),key=lambda g:(priority(g),g[0]))
         # Reserve a qualified normalized timestamp, then fill with identifying fields.
         stamps=[g for g in ordered if any(pointers[i].endswith('/timestamp_utc') or pointers[i]=='/timestamp_utc' for i in g)]
         def in_window(group):
@@ -185,7 +195,13 @@ class Tools:
         from .assistant_objectives import observation_semantics,selection_signals
         result['observation_semantics']=observation_semantics(record)
         result['selection_signals']=selection_signals(record)
+        if basis:
+            visible={f['field'] for f in result['fields'] if not f.get('truncated') and not f.get('redacted')}
+            for b in basis:b['original_available']=bool(b['original_fields']) and all(p in visible for p in b['original_fields'])
+            result['match_basis']=basis
         result['limitations'].append('Selection is bounded and noncontiguous; use show_evidence offset=0 for ordinary complete pagination. Categories are presentation labels, not forensic conclusions.')
+        while result.get('match_basis') and len(json.dumps(result,ensure_ascii=True).encode())>self.scope['limits']['result_bytes']:
+            result['match_basis'].pop();result['match_basis_omitted']=result.get('match_basis_omitted',0)+1
         return result
 
     @measured('operation_total')
@@ -280,6 +296,26 @@ class Tools:
         projection_started=time.monotonic()
         pages=[]
         for record in result.pop('records'):
+            self.match_objects.pop(record['id'],None)
+            if record.get('content_matches'):
+                matches=[]
+                for m in record['content_matches']:
+                    pointer='/'+m['name'] if m['basis']=='normalized_field' else next(('/original_event_data/'+str(i)+'/value' for i,v in enumerate(record.get('original_event_data',[])) if v['ordinal']==m['ordinal']),None)
+                    if pointer:matches.append(dict(pointer=pointer,slot=str(m['ordinal']),role=m['name'],category='literal_text_reference'))
+                self.match_objects[record['id']]=matches
+            elif query.get('defender_text'):
+                self.match_objects[record['id']]=[dict(pointer=None,slot='',role='defender_text',category='registered_text_filter')]
+            if query.get('object_basename') or query.get('path'):
+                from forensic_assistant.artifacts.paths import normalize_path
+                wanted=query.get('object_basename') or query['path'];norm=normalize_path(wanted)
+                objects=self.db.execute('SELECT slot,role,original,normalized,path_kind FROM evidence_objects WHERE evidence_id=? AND basename=? ORDER BY slot LIMIT 101',(record['id'],norm['basename'])).fetchall()
+                full=bool(__import__('ntpath').dirname(wanted));matches=[]
+                for obj in objects:
+                    effective=obj['normalized']
+                    if full and obj['path_kind']=='volume_relative':effective=str(record['context'].get('volume_root') or '').lower()+str(effective)
+                    if full and effective!=norm['normalized']:continue
+                    matches.append(dict(slot=obj['slot'],role=obj['role'],original=obj['original'],category='normalized_path' if full else 'basename_candidate'))
+                self.match_objects[record['id']]=matches[:8]
             page=self.semantic_page(record,dict(limit=12))
             # Search summaries carry original timestamps with their full semantics.
             page['timestamps']=record.get('timestamps',[])[:8]
