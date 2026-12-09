@@ -49,7 +49,7 @@ def classify(session,question,context,*,force_model=False):
     try:value=loads(raw,max_bytes=8192)
     except (ValueError,TypeError):raise IntakeError('invalid_syntax','The classifier response could not be read. Select an action or clarify.') from None
     session.event('assistant_proposed_intent',dict(value=value))
-    if type(value) is dict and value.get('contract')=='assistant-intent-v3':
+    if type(value) is dict and value.get('contract') in ('assistant-intent-v3','assistant-intent-v4'):
         from .assistant_temporal import resolve_proposal
         return resolve_proposal(value,current,refs,session.scope,INTENTS,question),'model_proposal'
     if type(value) is dict and value.get('contract')=='assistant-intent-v1':

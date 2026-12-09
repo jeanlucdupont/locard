@@ -398,11 +398,13 @@ class EvidenceQueries:
         limit=100,
         offset=0,
         timeline=False,
+        temporal_order='asc',
         raw=False,
         require_complete=False,
         exact_count=True,
         **filters
     ):
+        if temporal_order not in ('asc','desc') or temporal_order!='asc' and not timeline:raise ValueError('Invalid temporal order')
         if require_complete and not exact_count:raise ValueError('Complete display requires exact counting')
         if filters.get('object_basename') is not None:
             if timeline or nearest_to or exclude_time or require_complete or offset or raw:
@@ -458,7 +460,7 @@ class EvidenceQueries:
             clauses += ['t.timestamp_utc IS NOT NULL', *timeclauses]
             params += tp
             fields = 'e.evidence_id,t.slot,t.timestamp_utc'
-            order = 't.timestamp_utc,e.evidence_id,t.slot'
+            order = 't.timestamp_utc'+(' DESC' if temporal_order=='desc' else '')+',e.evidence_id,t.slot'
         else:
             source = 'evidence_records e'
             fields = 'e.evidence_id'

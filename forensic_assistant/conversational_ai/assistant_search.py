@@ -55,7 +55,7 @@ def continuation(assistant,context):
             eid=pending[0]
             if context.get('temporal_search') and eid==context.get('temporal_anchor'):pending.pop(0);continue
             if s.workspace.db.execute('SELECT 1 FROM assistant_search_seen WHERE search_id=? AND eid=?',(context['search_id'],eid)).fetchone():pending.pop(0);continue
-            page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=40 if context.get('file_listing') else 12))
+            page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=40 if context.get('file_listing') or context.get('temporal_search') else 12))
             if page.get('operation_failed'):failed=True;break
             pending.pop(0)
             if page.get('evidence_id'):pages.append(page)

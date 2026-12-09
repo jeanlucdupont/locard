@@ -81,6 +81,8 @@ def run(root):
     from scripts.diagnose_temporal_objectives import run as temporal_run
     report['temporal_checks']=temporal_run(root/'temporal')
     report['temporal_metrics']=json.loads((root/'temporal'/'metrics.json').read_text(encoding='utf-8'))
+    from scripts.diagnose_temporal_retrieval import run as retrieval_run
+    report['temporal_retrieval_checks']=retrieval_run(root/'temporal-retrieval')
     (root/'report.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
     (root/'synthetic-conversation.txt').write_text('\n\n'.join(q+'\n'+render(v) for q,v,_ in turns),encoding='utf-8')
     return report
