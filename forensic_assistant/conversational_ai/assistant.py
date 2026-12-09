@@ -10,7 +10,7 @@ from forensic_assistant.ai.provider_diagnostics import ProviderFailure
 
 INTENTS=('corroborate_incident','process_timing','command_line','parent_process','activity_before','activity_after',
          'inspect_original','interpret_evidence','exploratory','summary','clarification','unsupported',
-         'analyst_context','correct_context','elapsed_time','matching_records','recommendations','unsupported_network','unsupported_files','unsupported_persistence','file_evidence')
+         'analyst_context','correct_context','elapsed_time','matching_records','recommendations','unsupported_network','unsupported_files','unsupported_persistence','file_evidence','file_references','file_interaction')
 QUESTIONS={'elapsed_time':'Compare two recorded timestamps.', 'matching_records':'Show more matching records.', 'recommendations':'What should I investigate next?', 'process_timing':'When was the recorded activity (if timestamped)?', 'parent_process':'What parent process was recorded (if available)?',
            'command_line':'What command line was recorded (if available)?', 'activity_before':'What happened beforehand (requires one timestamp anchor)?',
            'activity_after':'What happened afterward (requires one timestamp anchor)?', 'inspect_original':'Show the original evidence.',
@@ -56,7 +56,7 @@ class Assistant:
         s.started=time.monotonic();start=s.started;before=s.used['requests'];context=self.context();question=redact(question)
         frontier=s.journal.count
         baseline=dict(s.used);known=set(s.known);disclosed=set(s.disclosed);retrieval_start=s.worker_seconds;inference_start=s.inference_seconds
-        self.turn_question=question;self.turn_answer=None;self.turn_history=None;self.turn_reasoning=False;origin='unresolved';intent={}
+        self.turn_question=question;self.turn_answer=None;self.turn_history=None;self.turn_reasoning=False;origin='unresolved';intent={};candidates={'items':[]}
         try:
             from .contracts import check
             check(s.scope,s.scope['case']);s.workspace.bound(s.scope,s.view)
@@ -108,6 +108,7 @@ class Assistant:
             else:
                 from .assistant_routing import classify,compatible
                 try:
+                    if candidates['omitted']:raise IntakeError('candidate_limit','An explicit entity exceeded the bounded intake limits. Narrow the request; no shortened or historical entity was substituted.')
                     from .assistant_files import plan,execute as acquire
                     file_plan=plan(s,question,context)
                     if file_plan is not None:
@@ -162,7 +163,7 @@ class Assistant:
         finally:
             try:
                 a=self.turn_answer or {};pages=a.get('observations',[])
-                s.event('assistant_turn_metrics',dict(contract='assistant-turn-metrics-v1',classification=intent.get('intent','unresolved'),routing=origin,fast_path_decision='semantic classification' if origin=='model_proposal' else origin,service=a.get('service'),
+                s.event('assistant_turn_metrics',dict(contract='assistant-turn-metrics-v1',classification=intent.get('intent','unresolved'),routing=origin,explicit_candidate_count=len(candidates['items']),explicit_candidate_types=sorted({v['type'] for v in candidates['items']}),quoted_entities_preserved=sum(v['start']>0 and question[v['start']-1] in '"\'' for v in candidates['items']),historical_candidates_considered=intent.get('historical_candidate_count',0),resolved_historical_subject=bool(intent.get('subject',{}).get('retained_id')),relationship_entity_count=len(intent.get('evidence_ids',[])),selected_record_role='Context, not sole subject authority',fast_path_decision='semantic classification' if origin=='model_proposal' else origin,service=a.get('service'),
                     operations=s.used['operations']-baseline['operations'],retrieved_new=len(s.known-known),disclosed_new=len(s.disclosed-disclosed),
                     records_represented=s.workspace.db.execute('SELECT COUNT(DISTINCT eid) FROM disclosures WHERE event>=?',(frontier,)).fetchone()[0],
                     original_fields_disclosed=s.workspace.db.execute('SELECT COUNT(DISTINCT eid||char(0)||pointer) FROM field_exposures WHERE event>=?',(frontier,)).fetchone()[0],
@@ -201,7 +202,7 @@ class Assistant:
         answer.setdefault('question_completeness',dict(status='unsupported_by_current_capability' if answer['status']=='unsupported_capability' else 'partially_answered' if answer.get('observations') or answer.get('derived') else 'inconclusive',authority='Deterministic service coverage, not case completeness'))
         answer.setdefault('analyst_context',context_items(self.session.workspace,None if answer['service']=='summary' else context.get('selected')))
         ids=list(dict.fromkeys(p['evidence_id'] for p in answer.get('observations',[])))
-        if ids and answer['service'] in ('corroborate_incident','exploratory','matching_records','file_evidence'):
+        if ids and answer['service'] in ('corroborate_incident','exploratory','matching_records','file_evidence','file_references','file_interaction'):
             context['evidence_ids']=ids[:4]
             if not context.get('explicit_selected'):context['selected']=ids[0] if len(ids)==1 else None
         if context.get('explicit_selected'):context['selected']=context['explicit_selected']
@@ -250,6 +251,16 @@ class Assistant:
 
     def execute(self,service,intent,context,question):
         s=self.session
+        if service in ('file_references','file_interaction'):
+            from .assistant_entities import execute
+            return execute(self,intent,context,question)
+        if service=='interpret_evidence' and intent.get('evidence_ids'):
+            from .assistant_temporal import original
+            from .assistant_collaboration import explain
+            pages=[original(s,eid) for eid in intent['evidence_ids']]
+            pages=[p for p in pages if p.get('evidence_id')]
+            if len(pages)!=len(intent['evidence_ids']):return self.result(service,'not_assessable',answer_text='All selected original observations must be available; no entity was substituted.')
+            return self.result(service,'unverified_interpretation',observations=pages,historical_included=len(pages),relationship_entities=intent['evidence_ids'],**explain(s,question,pages,[],context,search_summary={'objective':'relationship assessment of distinct originals','limitation':'Citations and timing do not establish causality; no new reference search performed.'}),limitations=['Distinct original records, not merged identities; model relationships remain unverified.'])
         if service=='file_evidence':
             from .assistant_files import plan,execute
             return execute(self,plan(s,question,context,force=True),context,question)

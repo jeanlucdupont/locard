@@ -41,7 +41,11 @@ def classify(session,question,context,*,force_model=False):
         if key.startswith('show me all matching executions of ') and len(fresh)==1:
             if any(e['value']==fresh[0]['value'] for e in context.get('entities',[])):
                 return empty('matching_records'),'direct_registered_question'
-    data=dict(question=question,candidates=current,selected=session.workspace.display_reference(context.get('selected')),
+    from .assistant_entities import historical
+    history=historical(session,context)
+    refs.update({v['evidence_ref']:v['evidence_id'] for v in history['items'] if v['evidence_ref']})
+    session.event('assistant_historical_candidates',history)
+    data=dict(historical_entities=history,selected_record_role='Context only; may differ from the intended historical subject',question=question,candidates=current,selected=session.workspace.display_reference(context.get('selected')),
         investigative_objective=context.get('investigative_objective'),previous_temporal_request=context.get('temporal_request'),pending_context_question=context.get('pending_context_question'),evidence_refs=list(refs),search_active=bool(context.get('search_id')),supported_intents=INTENTS,
         authorized={k:session.scope[k] for k in ('start','end','families','temporal_policy')})
     session.event('assistant_routing_context',data)
@@ -49,6 +53,11 @@ def classify(session,question,context,*,force_model=False):
     try:value=loads(raw,max_bytes=8192)
     except (ValueError,TypeError):raise IntakeError('invalid_syntax','The classifier response could not be read. Select an action or clarify.') from None
     session.event('assistant_proposed_intent',dict(value=value))
+    if type(value) is dict and value.get('contract')=='assistant-intent-v5':
+        from .assistant_entities import resolve
+        result=resolve(value,current,history,refs,session.scope,INTENTS,question)
+        result['historical_candidate_count']=len(history['items'])
+        return result,'model_proposal'
     if type(value) is dict and value.get('contract') in ('assistant-intent-v3','assistant-intent-v4'):
         from .assistant_temporal import resolve_proposal
         return resolve_proposal(value,current,refs,session.scope,INTENTS,question),'model_proposal'
@@ -74,6 +83,7 @@ def compatible(question,intent,context,origin):
     if new and intent['intent']=='matching_records':
         raise IntakeError('ambiguous_candidate','Continuation belongs to the active search. Search for the different indicator explicitly first.')
     record_services=('process_timing','command_line','parent_process','activity_before','activity_after','inspect_original','interpret_evidence')
+    if intent['intent']=='interpret_evidence' and intent.get('evidence_ids') and intent.get('validated_explicit_entities')==[v['value'] for v in fresh]:return
     if new and context.get('search_id') and intent['intent'] in record_services:
         if not intent['entities'] or intent['evidence_id'] is not None:
             raise IntakeError('ambiguous_candidate','This question identifies a different entity. Search for it explicitly before using the previous selected record.')

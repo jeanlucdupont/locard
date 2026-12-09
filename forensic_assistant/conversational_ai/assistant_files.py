@@ -34,8 +34,10 @@ def related(session,eid,script=False):
 def plan(session,question,context,*,force=False):
     from .assistant_routing import DIRECT
     if not force and question.strip().casefold().rstrip('.?!') in DIRECT:return None
-    if not force and semantic_question(question):return None
-    text=question.casefold();fresh=extract(question)['items']
+    if not force and not complete_request(question):return None
+    text=question;fresh=extract(question)['items']
+    for candidate in sorted(fresh,key=lambda c:c['start'],reverse=True):text=text[:candidate['start']]+' ENTITY '+text[candidate['end']:]
+    text=text.casefold()
     explicit=[family for family,pattern in [('mft',r'\b(filesystem|file.system|mft)\b'),('browser',r'\b(browser|downloads?|downloaded)\b'),('prefetch',r'\bprefetch\b'),('registry',r'\bregistry\b'),('evtx',r'\bevtx\b'),('defender',r'\bdefender\b')] if re.search(pattern,text)]
     constraint=explicit[0] if len(explicit)==1 else None
     causal=bool(re.search(r'\b(caused|created by|which process|did .* (?:create|write))\b',text))
@@ -181,3 +183,22 @@ def semantic_question(question):
     """Decline the retrieval fast path for relational questions; do not classify them."""
     text=question.strip().casefold()
     return bool(re.search(r'\b(before|after|origin|relationship|related|explain)\b',text) or re.match(r'^(where|why|how|could)\b',text) or text.count('?')>1)
+
+
+def complete_request(question):
+    """Finite retrieval/calculation vocabulary must account for the whole request.
+
+    Unknown operations/modifiers go to the existing classifier, not a blacklist
+    of investigation phrases. Literal contents are opaque, not command words.
+    """
+    candidates=extract(question)['items'];text=question
+    for c in sorted(candidates,key=lambda c:c['start'],reverse=True):text=text[:c['start']]+' ENTITY '+text[c['end']:]
+    words=set(re.findall(r"[\w-]+",text.casefold()))
+    literal=bool(re.match(r'\s*(?:please )?(?:find|search|show|list|retrieve)\b',text,re.I))
+    common=set('the a an all any recorded retained matching records observations references for to of named called file files script filesystem file-system metadata mft browser downloads downloaded registry prefetch evtx defender entity and'.split())
+    if literal:
+        return not (words-(common|set('please find search show list retrieve exact exact-only exact-path-only exact-match-only only path match normalized outside window'.split())))
+    # Only complete creation/existence/time questions have a deterministic file plan.
+    if words & {'created','creation'} and words & {'modified','modification'}:return False
+    allowed=common|set('when was were is does it this selected referenced existed exist exists existence created creation modified modification forensic evidence establish whether on machine time timestamps'.split())
+    return bool(words & {'created','creation','modified','modification','existed','exist','exists','existence'}) and not(words-allowed)

@@ -365,3 +365,6 @@ report-bundles/
 
 !docs/LOCARD_6_207_SEMANTIC_FREEDOM_AND_TEMPORAL_RETRIEVAL.md
 !scripts/diagnose_temporal_retrieval.py
+
+!docs/LOCARD_6_208_SEMANTIC_ROUTING_AND_ENTITY_RESOLUTION.md
+!scripts/diagnose_historical_entities.py

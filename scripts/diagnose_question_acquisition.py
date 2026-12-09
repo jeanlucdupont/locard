@@ -35,7 +35,7 @@ def run(root):
     from forensic_assistant.conversational_ai.workspace import events,reconstruct
     root=Path(root);path,sid,ids=fixture(root);before=hashlib.sha256(path.read_bytes()).hexdigest();turns=[]
     def respond(messages):
-        if 'assistant-intent-v2' in messages[0]['content']:return response(json.dumps(dict(contract='assistant-intent-v2',intent='exploratory',candidate_ids=[],evidence_ref=None,clarification=None)))
+        if 'assistant-intent-v2' in messages[0]['content']:return response(json.dumps(dict(contract='assistant-intent-v2',intent='unsupported_files' if json.loads(messages[1]['content'])['question']=='Which process created this file?' else 'exploratory',candidate_ids=[],evidence_ref=None,clarification=None)))
         return response(json.dumps(dict(contract='assistant-explanation-v1',answer='The recorded block is an intervention, not successful script execution.',status='partially_answered',context_question=None)))
     s=Session(authorize(path,[sid],'2024-06-01T00:00:00Z','2024-06-02T00:00:00Z',FAMILIES,'openai','scripted'),ScriptedProvider([respond]*20),lambda _:True);a=Assistant(s)
     def ask(q):
@@ -83,6 +83,8 @@ def run(root):
     report['temporal_metrics']=json.loads((root/'temporal'/'metrics.json').read_text(encoding='utf-8'))
     from scripts.diagnose_temporal_retrieval import run as retrieval_run
     report['temporal_retrieval_checks']=retrieval_run(root/'temporal-retrieval')
+    from scripts.diagnose_historical_entities import run as entity_run
+    report['historical_entity_checks']=entity_run(root/'historical-entities')
     (root/'report.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
     (root/'synthetic-conversation.txt').write_text('\n\n'.join(q+'\n'+render(v) for q,v,_ in turns),encoding='utf-8')
     return report

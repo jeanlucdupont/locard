@@ -86,6 +86,7 @@ def infer(session,phase,instructions,data,pages=()):
         session.used['requests']+=1;session.used['request_bytes']+=size;session.used['disclosure_bytes']+=content_size
         session.event('provider_attempt',dict(phase=phase,messages=messages,tools=[],usage=session.usage()))
         session.disclosed.update(p['evidence_id'] for p in pages)
+        if phase=='intent':session.disclosed.update(p['evidence_id'] for p in data.get('historical_entities',{}).get('items',[]))
         session.used['evidence_bytes']+=sum(len(encoded(p).encode()) for p in pages)
         with Activity(session.emit,'Understanding the question' if phase=='intent' else 'Waiting for AI interpretation',interval=session.progress_interval):
             inflight=True

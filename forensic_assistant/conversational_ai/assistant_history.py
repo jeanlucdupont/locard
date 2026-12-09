@@ -48,6 +48,10 @@ def resolve(session,question,context):
     from .assistant_files import semantic_question
     if semantic_question(question) and not question.casefold().startswith(('explain the earlier','tell me more','tell me about')):return None
     text=question.casefold()
+    # Keep existing explicit inspection requests and two registered question shapes.
+    # Other interrogatives require semantic classification of their complete goal.
+    if re.match(r'\s*(?:what|which|when|did|does|was|is|can|could)\b',text):
+        if not re.fullmatch(r'\s*did this process run again[.?]?\s*',text) and not re.fullmatch(r'\s*what was the (?:recorded )?command in that [^.!?]+[.?]?\s*',text):return None
     from .assistant_routing import DIRECT
     if question.strip().lower().rstrip('.?!') in DIRECT:return None
     if not re.search(r'\b(earlier|previous(?:ly)?|before|that(?!\s+(?:this|the|an?|it|we|you|they)\b)|those|return|again|you (?:found|identified))\b',text):return None

@@ -56,6 +56,7 @@ def render(answer,*,technical=False,all_actions=False):
         coverage=search.get('coverage',{})
         incomplete=search.get('status')=='incomplete' or any(coverage.get(k) is False for k in ('complete','analysis_complete','counts_complete'))
         if incomplete:lines.append('Search coverage is incomplete; additional observations may remain.')
+    if answer.get('resolved_subject'):lines.append('Investigative subject: '+str(answer['resolved_subject']['value'])+' (original identity retained; references are qualified candidates)')
     if answer.get('path_correspondence'):lines.append('Requested path: '+answer['path_correspondence'][0]['requested_path'])
     if answer.get('anchor') and answer.get('subject',{}):lines.append('Subject: '+str(answer['subject'].get('value','selected original')))
     if answer.get('interval'):lines.append('Requested window: '+str(answer['interval']['window_seconds'])+' seconds '+('before' if answer['interval']['direction']=='activity_before' else 'after')+' the anchor; actual searched interval shown above.')

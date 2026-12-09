@@ -248,6 +248,14 @@ class Workspace:
         elif kind=='provider_attempt':
             # Journaled dispatch means possible exposure, not provider acknowledgement.
             messages=list(d.get('messages',[]))
+            if d.get('phase')=='intent':
+                from .assistant_entities import record_exposure
+                for message in messages:
+                    if message.get('role')!='user':continue
+                    try:routing=json.loads(message.get('content',''))
+                    except (ValueError,TypeError):continue
+                    if type(routing) is dict and 'historical_entities' in routing:
+                        record_exposure(self,routing['historical_entities'],seq)
             for m in list(messages):
                 brief=self.prepared_briefing(m.get('content')) if m.get('role')=='user' else None
                 if brief is not None:messages.extend(dict(role='tool',content=encoded(page)) for page in brief['original_pages'])
