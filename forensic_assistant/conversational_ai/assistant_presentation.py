@@ -57,8 +57,13 @@ def render(answer,*,technical=False,all_actions=False):
         incomplete=search.get('status')=='incomplete' or any(coverage.get(k) is False for k in ('complete','analysis_complete','counts_complete'))
         if incomplete:lines.append('Search coverage is incomplete; additional observations may remain.')
     if answer.get('path_correspondence'):lines.append('Requested path: '+answer['path_correspondence'][0]['requested_path'])
+    if answer.get('anchor') and answer.get('subject',{}):lines.append('Subject: '+str(answer['subject'].get('value','selected original')))
+    if answer.get('interval'):lines.append('Requested window: '+str(answer['interval']['window_seconds'])+' seconds '+('before' if answer['interval']['direction']=='activity_before' else 'after')+' the anchor; actual searched interval shown above.')
+    if answer.get('anchor'):
+        anchor=answer['anchor'];lines.append('Anchor: '+ref(anchor['evidence_id'])+' - '+' / '.join(anchor['meanings'])+' - '+anchor['timestamp'])
+        lines.append(anchor['qualification'])
     for page in pages:
-        if page in answer.get('historical_observations',[]):lines.append('Earlier observation — context, not a new filesystem match:')
+        if page in answer.get('historical_observations',[]):lines.append('Earlier observation — context, not a new search match:' if answer.get('interval') else 'Earlier observation — context, not a new filesystem match:')
         lines.append(ref(page['evidence_id'])+' — '+str(page.get('artifact','retained observation')))
         for comparison in answer.get('path_correspondence',[]):
             if comparison['evidence_id']!=page['evidence_id']:continue

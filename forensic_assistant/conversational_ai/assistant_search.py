@@ -9,7 +9,7 @@ def begin(session,context,brief):
     # All current preparation searches, including metadata omitted from a small
     # briefing. SQL scope is the current intake frontier, never previous searches.
     frontier=session.workspace.db.execute("SELECT MAX(sequence) FROM events WHERE kind='preliminary_intake'").fetchone()[0]
-    rows=session.workspace.db.execute("SELECT id,tool,arguments,coverage FROM actions WHERE sequence>? AND tool IN ('search_evidence','discover_execution_behaviors','discover_security_signals','activity_overview') AND status IN ('completed','partial') ORDER BY sequence",(frontier,))
+    rows=session.workspace.db.execute("SELECT id,tool,arguments,coverage FROM actions WHERE sequence>? AND tool IN ('search_evidence','discover_execution_behaviors','discover_security_signals','activity_overview','timeline') AND status IN ('completed','partial') ORDER BY sequence",(frontier,))
     for row in rows:
         args=json.loads(row['arguments'])
         recorded=json.loads(row['coverage'])
@@ -19,6 +19,8 @@ def begin(session,context,brief):
         nested=recorded.get('content_search',recorded.get('object_search',{}))
         cursors.append(dict(tool=row['tool'],cursor_key=cursor_key,arguments=args,next_offset=nested.get('next_cursor') if cursor_key!='offset' else recorded.get('next_offset'),pending=[eid for eid in found if eid not in shown]))
     context['search_id']=sid;context['search_cursors']=cursors
+    context.pop('temporal_pending',None);context['temporal_unavailable']=False
+    context['temporal_search']=False
     context['file_correspondence']=None
     context['file_listing']=brief.get('selection',{}).get('mode')=='listing'
     context['search_population']=[p['evidence_id'] for p in brief['original_pages']]
@@ -51,6 +53,7 @@ def continuation(assistant,context):
             pending.extend(r['evidence_id'] for r in value.get('records',[]))
         while pending and len(pages)<3:
             eid=pending[0]
+            if context.get('temporal_search') and eid==context.get('temporal_anchor'):pending.pop(0);continue
             if s.workspace.db.execute('SELECT 1 FROM assistant_search_seen WHERE search_id=? AND eid=?',(context['search_id'],eid)).fetchone():pending.pop(0);continue
             page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=40 if context.get('file_listing') else 12))
             if page.get('operation_failed'):failed=True;break

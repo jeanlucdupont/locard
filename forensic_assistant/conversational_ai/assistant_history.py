@@ -45,6 +45,8 @@ def choices(session,rows):
 
 
 def resolve(session,question,context):
+    from .assistant_files import semantic_question
+    if semantic_question(question) and not question.casefold().startswith(('explain the earlier','tell me more','tell me about')):return None
     text=question.casefold()
     from .assistant_routing import DIRECT
     if question.strip().lower().rstrip('.?!') in DIRECT:return None

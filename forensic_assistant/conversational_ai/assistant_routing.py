@@ -27,7 +27,8 @@ def classify(session,question,context,*,force_model=False):
         current=[{**c,'origin':'prior_investigator_input'} for c in context.get('candidate_context',[])]
     ids=list(dict.fromkeys(context.get('evidence_ids',[])+([context['selected']] if context.get('selected') else [])))
     refs={session.workspace.display_reference(e):e for e in ids}
-    if not force_model:
+    from .assistant_files import semantic_question
+    if not force_model and not semantic_question(question):
         from .assistant_objectives import route
         routed=route(question,fresh,session.scope,session.workspace)
         if routed:return routed
@@ -41,13 +42,16 @@ def classify(session,question,context,*,force_model=False):
             if any(e['value']==fresh[0]['value'] for e in context.get('entities',[])):
                 return empty('matching_records'),'direct_registered_question'
     data=dict(question=question,candidates=current,selected=session.workspace.display_reference(context.get('selected')),
-        pending_context_question=context.get('pending_context_question'),evidence_refs=list(refs),search_active=bool(context.get('search_id')),supported_intents=INTENTS,
+        investigative_objective=context.get('investigative_objective'),previous_temporal_request=context.get('temporal_request'),pending_context_question=context.get('pending_context_question'),evidence_refs=list(refs),search_active=bool(context.get('search_id')),supported_intents=INTENTS,
         authorized={k:session.scope[k] for k in ('start','end','families','temporal_policy')})
     session.event('assistant_routing_context',data)
     raw=infer(session,'intent',CLASSIFY,data)
     try:value=loads(raw,max_bytes=8192)
     except (ValueError,TypeError):raise IntakeError('invalid_syntax','The classifier response could not be read. Select an action or clarify.') from None
     session.event('assistant_proposed_intent',dict(value=value))
+    if type(value) is dict and value.get('contract')=='assistant-intent-v3':
+        from .assistant_temporal import resolve_proposal
+        return resolve_proposal(value,current,refs,session.scope,INTENTS,question),'model_proposal'
     if type(value) is dict and value.get('contract')=='assistant-intent-v1':
         try:result=validate_intent(value,question,context,session.scope)
         except (ValueError,TypeError):raise IntakeError('invalid_structure','The legacy classification was invalid.') from None

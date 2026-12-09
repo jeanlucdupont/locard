@@ -34,6 +34,7 @@ def related(session,eid,script=False):
 def plan(session,question,context,*,force=False):
     from .assistant_routing import DIRECT
     if not force and question.strip().casefold().rstrip('.?!') in DIRECT:return None
+    if not force and semantic_question(question):return None
     text=question.casefold();fresh=extract(question)['items']
     explicit=[family for family,pattern in [('mft',r'\b(filesystem|file.system|mft)\b'),('browser',r'\b(browser|downloads?|downloaded)\b'),('prefetch',r'\bprefetch\b'),('registry',r'\bregistry\b'),('evtx',r'\bevtx\b'),('defender',r'\bdefender\b')] if re.search(pattern,text)]
     constraint=explicit[0] if len(explicit)==1 else None
@@ -43,6 +44,7 @@ def plan(session,question,context,*,force=False):
     file_word=bool(re.search(r'\b(file|files|script|filesystem|metadata)\b',text))
     if not force and re.search(r'\b(executions?|process)\b',text) and not file_word and constraint!='mft':return None
     if not force and not (constraint in ('mft','browser') or file_word or any(c['type']=='filename' or c['type']=='path' and literal for c in fresh)) :return None
+    if not force and not literal and not re.match(r'\s*(?:when|does|is|was|which process)\b',text):return None
     if not force and not (literal or objective!='records' or re.match(r'\s*(?:does|is|was|when|what|can)\b',text)):return None
     if len(explicit)>1:raise IntakeError('ambiguous_candidate','Choose one explicit artifact family for this targeted request; no constraint was discarded.')
     if re.search(r'\b(outside|tomorrow|yesterday|except|excluding)\b',text):raise IntakeError('authorization_limitation','Clarify the requested exclusions or time constraint; no substitute search was performed.')
@@ -110,12 +112,14 @@ def execute(assistant,p,context,question):
     context['file_correspondence']=correspondence
     assessments=assess_paths(pages,context.get('file_correspondence'))
     historical=[];derived=[]
-    if p.get('origin_eid'):
-        old=operation(s,'preliminary_original',dict(evidence_id=p['origin_eid'],limit=40))
+    comparison_eid=p.get('origin_eid')
+    if comparison_eid in {v['evidence_id'] for v in pages}:comparison_eid=context.get('historical_event')
+    if comparison_eid and any(v['evidence_id']!=comparison_eid for v in pages):
+        old=operation(s,'preliminary_original',dict(evidence_id=comparison_eid,limit=40))
         if old.get('evidence_id') and old['evidence_id'] not in {v['evidence_id'] for v in pages}:historical=[old]
         from .assistant_collaboration import elapsed
         for page in pages:
-            if page['artifact']!='mft':continue
+            if page['artifact']!='mft' or page['evidence_id']==comparison_eid:continue
             match=next((v for v in assessments if v['evidence_id']==page['evidence_id']),None)
             if match and not match['suitable_for_qualified_chronology']:continue
             for field in page['fields']:
@@ -131,6 +135,8 @@ def execute(assistant,p,context,question):
         search_counts=dict(displayed=len(pages),total_matches=None),historical_included=len(historical),
         answer_text='Retained file observations and their recorded timestamp meanings:' if pages else 'No new file observations returned. Review search status and coverage; this does not establish historical absence.',
         limitations=['Basename matches are candidates, not unique file identity. Matching paths do not prove unchanged contents or process causation.']+brief['limitations'])
+    if comparison_eid and historical:context['historical_event']=comparison_eid
+    context['investigative_objective']=dict(objective=p['objective'],subject=p['subject'],anchor_meaning='creation' if p['objective']=='creation' else 'modification' if p['objective']=='modification' else 'recorded')
     if assessments and method in ('volume_relative','basename_candidate') and pages:
         result['answer_text']='Qualified filesystem candidates; path correspondence is not unique file identity:'
     if assessments:
@@ -169,3 +175,9 @@ def assess_paths(pages,selection):
             source_ids=page.get('source_ids',[]),recorded_volume_root=volume,volume_identity='unverified; original logical drive must not be inferred from acquisition drive',path_statuses=statuses,
             suitable_for_qualified_chronology=suitable,limitation='Bounded original paths; aliases and missing mappings are not resolved. Correspondence is not unique identity.'))
     return rows
+
+
+def semantic_question(question):
+    """Decline the retrieval fast path for relational questions; do not classify them."""
+    text=question.strip().casefold()
+    return bool(re.search(r'\b(before|after|origin|relationship|related|explain)\b',text) or re.match(r'^(where|why|how|could)\b',text) or text.count('?')>1)

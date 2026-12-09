@@ -65,6 +65,7 @@ class Assistant:
             if not context:
                 context=dict(contract='assistant-context-v1',narrative=question,entities=[],evidence_ids=[],selected=None,suggestions=[],inspection_offsets={})
                 self.save(context)
+            if selection is None:context.pop('temporal_pending',None)
             extraction_started=time.monotonic();candidates=extract(question)
             s.event('assistant_candidates',dict(**candidates,seconds=time.monotonic()-extraction_started))
             if candidates['items']:
@@ -90,7 +91,14 @@ class Assistant:
                 if eid is None:return self.clarify(context,IntakeError('invalid_evidence_reference','Unknown record reference in this session. Select a displayed reference.'))
                 if context.get('selected')!=eid:context.pop('pending_context_question',None)
                 context['selected']=eid;context['explicit_selected']=eid
+                context.pop('temporal_pending',None);context['temporal_unavailable']=False
                 intent=dict(contract='assistant-intent-v1',intent='inspect_original',entities=[],evidence_id=eid,time_reference='current_authorized_window',clarification='');origin='analyst_record_selection'
+            elif selection is not None and context.get('temporal_pending'):
+                pending=context['temporal_pending'];choices=pending['choices']
+                if type(selection) is not int or not 1<=selection<=len(choices):return self.result('clarification','not_assessable',answer_text='Choose one of the displayed timestamp values.')
+                from .assistant_temporal import execute as temporal
+                origin='numbered_temporal_anchor';intent=pending['intent']
+                return self.finish(context,temporal(self,pending['service'],intent,context,pending['question'],chosen=choices[selection-1]['timestamp']))
             elif selection is not None:
                 if type(selection) is not int or not 1<=selection<=len(context['suggestions']):return self.finish(context,self.result('clarification','not_assessable',limitations=['Choose a displayed suggestion number or ask a question.']))
                 selected=context['suggestions'][selection-1].split('@',1)
@@ -147,13 +155,14 @@ class Assistant:
         except KeyboardInterrupt:
             s.pause('ANALYST_CANCELLED');raise Paused('ANALYST_CANCELLED') from None
         except Paused as exc:s.pause(str(exc));raise
+        except IntakeError as exc:return self.clarify(context,exc)
         except ProviderFailure as exc:
             s.event('assistant_provider_failure',dict(category=exc.category,stage=exc.stage))
             return self.clarify(context,IntakeError('provider_failure','The approved AI provider could not complete the request. No retry or alternate provider was used. You can select a deterministic action.'))
         finally:
             try:
                 a=self.turn_answer or {};pages=a.get('observations',[])
-                s.event('assistant_turn_metrics',dict(contract='assistant-turn-metrics-v1',classification=intent.get('intent','unresolved'),routing=origin,service=a.get('service'),
+                s.event('assistant_turn_metrics',dict(contract='assistant-turn-metrics-v1',classification=intent.get('intent','unresolved'),routing=origin,fast_path_decision='semantic classification' if origin=='model_proposal' else origin,service=a.get('service'),
                     operations=s.used['operations']-baseline['operations'],retrieved_new=len(s.known-known),disclosed_new=len(s.disclosed-disclosed),
                     records_represented=s.workspace.db.execute('SELECT COUNT(DISTINCT eid) FROM disclosures WHERE event>=?',(frontier,)).fetchone()[0],
                     original_fields_disclosed=s.workspace.db.execute('SELECT COUNT(DISTINCT eid||char(0)||pointer) FROM field_exposures WHERE event>=?',(frontier,)).fetchone()[0],
@@ -166,6 +175,8 @@ class Assistant:
                     subject_types=sorted({i['type'] for i in intent.get('entities',[])}),subject_count=len({i['value'] for i in intent.get('entities',[])}),
                     original_fields_omitted=sum(p.get('fields_omitted',0) for p in pages),availability=a.get('availability',json.loads(s.workspace.meta('artifact_availability') or '{}')),
                     contextual_question_classification='unverified_model_context_request' if a.get('context_question') else 'none',
+                    temporal_objective=a.get('temporal_diagnostics',{}).get('objective'),anchor_resolution=a.get('temporal_diagnostics',{}),
+                    temporal_interval_clipped=a.get('interval',{}).get('clipped'),
                     acquisition_objective=a.get('acquisition',{}).get('objective'),subject_resolution=a.get('acquisition',{}).get('subject',{}).get('resolution'),
                     artifact_constraint=a.get('acquisition',{}).get('constraint'),search_status=a.get('status'),derived_comparisons=len(a.get('derived',[])),
                     contextual_question=bool(a.get('context_question')),follow_up_actions=len(a.get('suggestions',[])),
@@ -202,6 +213,7 @@ class Assistant:
         chosen=[context['selected']] if context.get('selected') else context['evidence_ids']
         available=list(dict.fromkeys(v for eid in chosen for v in context.get('record_services',{}).get(eid,['inspect_original','interpret_evidence','summary']))) if chosen else ['exploratory','summary']
         available+=['recommendations']
+        if context.get('temporal_unavailable'):available=[v for v in available if v not in ('activity_before','activity_after')]
         from .assistant_files import related
         if context.get('selected') and len(related(self.session,context['selected'],script=True))==1:available+=['file_evidence']
         if answer['service']=='command_line':available=[v for v in available if v!='command_line']
@@ -212,6 +224,9 @@ class Assistant:
         context['suggestions']=list(dict.fromkeys([i for i in priority if i in available]+available))
         if len(context['evidence_ids'])>1:context['suggestions']+=['inspect_original@'+eid for eid in context['evidence_ids']]
         answer['suggestions']=[action(i,('Investigate filesystem records for the referenced script.' if i=='file_evidence' else QUESTIONS[i]) if '@' not in i else 'Select and inspect matching observation '+str(context['evidence_ids'].index(i.split('@',1)[1])+1),context,self.session.scope) for i in context['suggestions']]
+        if answer.get('anchor_choices'):
+            context['suggestions']=['temporal_anchor@'+str(i) for i in range(len(answer['anchor_choices']))]
+            answer['suggestions']=[dict(id='temporal_anchor@'+str(i),label=(self.session.workspace.display_reference(v['evidence_id']) or 'Selected original')+' - '+' / '.join(v['meanings'])+' - '+v['timestamp']+' (recorded clock, not verified)') for i,v in enumerate(answer['anchor_choices'])]
         self.turn_answer=answer
         if answer.get('history_choices'):
             context['suggestions']=['interpret_evidence@'+v['evidence_id'] for v in answer['history_choices']]
@@ -312,6 +327,9 @@ class Assistant:
         if not ids:return self.result(service,'not_assessable',limitations=['No selected original evidence. Corroborate an indicator first.'])
         if len(ids)>1 and not comparison and service in ('activity_before','activity_after','inspect_original','interpret_evidence'):
             return self.result(service,'ambiguous',ambiguities=ids,limitations=['Several observations match. Use /select with a displayed E# reference before this operation.'])
+        if service in ('activity_before','activity_after'):
+            from .assistant_temporal import execute as temporal
+            return temporal(self,service,intent,context,question)
         pages=[]
         for eid in ids[:4]:
             if service=='inspect_original' and question=='/selection':
@@ -325,36 +343,6 @@ class Assistant:
                 else:context['inspection_offsets'][eid]=None
             else:page=operation(s,'preliminary_original',dict(evidence_id=eid,limit=40))
             if page.get('evidence_id'):pages.append(page)
-        if service in ('activity_before','activity_after'):
-            # Read original timestamp descriptors through ordinary pages; do not guess SI/FN/event slots.
-            descriptors=[];offset=0
-            for _ in range(4):
-                page=operation(s,'show_evidence',dict(evidence_id=ids[0],offset=offset,limit=40));descriptors.extend(page.get('fields',[]))
-                offset=page.get('next_offset')
-                if offset is None:break
-            slots=[f['value'] for f in descriptors if f['field'].startswith('/timestamps/') and f['field'].endswith('/slot') and not f['truncated'] and not f['redacted']]
-            if len(slots)!=1:return self.result(service,'not_assessable',limitations=['An unambiguous original timestamp slot is required; multiple or undisplayed timestamps are not guessed.'])
-            rows=[];coverage=[]
-            for family in s.scope['families']:
-                availability=json.loads(s.workspace.meta('artifact_availability') or '{}')
-                if availability.get(family)=='unavailable':continue
-                offset=0
-                for _ in range(3):
-                    value=operation(s,'around',dict(evidence_id=ids[0],timestamp_slot=slots[0],artifact=family,seconds=300,limit=5,offset=offset))
-                    rows.extend(value.get('records',[]));coverage.append({k:v for k,v in value.items() if k!='records'})
-                    next_offset=value.get('next_offset')
-                    if next_offset is None or next_offset<=offset:break
-                    offset=next_offset
-            from forensic_assistant.retrieval.queries import required_time
-            stem=next(f['field'].rsplit('/',1)[0] for f in descriptors if f['field'].endswith('/slot') and f['value']==slots[0])
-            anchors=[f['value'] for f in descriptors if f['field']==stem+'/timestamp_utc' and not f['truncated'] and not f['redacted']]
-            if len(anchors)!=1:return self.result(service,'not_assessable',limitations=['Original anchor time unavailable.'])
-            anchor=required_time(anchors[0]);selected=[]
-            for row in rows:
-                times=[t for t in row.get('timestamps',[]) if t.get('timestamp_utc') and ((required_time(t['timestamp_utc'])<anchor) if service=='activity_before' else (required_time(t['timestamp_utc'])>anchor))]
-                if times:selected.append({**row,'directional_timestamps':times})
-            status='observations_returned' if selected else 'search_failed' if any(c.get('operation_failed') for c in coverage) else 'no_observations_returned' if coverage else 'search_unavailable'
-            return self.result(service,status,observations=selected[:10],coverage=coverage,limitations=['Five-minute same-host search clamped to approval, then directional timestamp filtering. Bounded candidates may omit matching evidence; not a definitive absence. Timestamp meanings differ and proximity is not causality. At most ten records displayed.'])
         if service=='interpret_evidence':
             if not pages:return self.result(service,'not_assessable',limitations=['Original evidence unavailable.'])
             from .assistant_collaboration import explain
